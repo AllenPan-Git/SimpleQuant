@@ -832,6 +832,38 @@ def test_cloud_ui_quota_error_detection():
     assert not is_quota_error(RuntimeError("network timeout"))
 
 
+def test_cloud_ui_remember_voucher_if_ai(tmp_path, monkeypatch):
+    from simplequant import llm
+    from simplequant.llm import LLMConfig, config as llm_config
+    from gui import cloud_ui
+
+    cfg_path = tmp_path / "llm.json"
+    monkeypatch.setattr(llm, "load_config", lambda: llm_config.load_config(cfg_path))
+    monkeypatch.setattr(llm, "save_config", lambda c: llm_config.save_config(c, cfg_path))
+    cloud_ui.invalidate_quota()
+
+    # 1. 纯数据包卡（ai_total=0）不写入 llm.json，保留新机免费 AI 体验
+    pack_only = {"mode": "voucher", "ai_total": 0, "ai_left": 0, "pack_total": 3, "pack_left": 2}
+    assert cloud_ui.remember_voucher_if_ai("sq-PACKONLY", pack_only) is False
+    assert llm_config.load_config(cfg_path) is None
+
+    # 2. 新机未配置 llm.json 时，含 AI 额度的 bundle 卡自动启用为托管凭证
+    bundle = {"mode": "voucher", "ai_total": 100, "ai_left": 100, "pack_total": 3, "pack_left": 2}
+    assert cloud_ui.remember_voucher_if_ai("sq-BUNDLE1", bundle) is True
+    saved = llm_config.load_config(cfg_path)
+    assert saved is not None and saved.preset == "hosted" and saved.api_key == "sq-BUNDLE1"
+    assert saved.preset_keys.get("hosted") == "sq-BUNDLE1"
+    assert cloud_ui.cached_quota(saved) == bundle
+
+    # 3. 已有自有 API Key（非 hosted）时，不覆盖当前 preset，仅记入 preset_keys['hosted']
+    custom = LLMConfig.from_preset("deepseek", api_key="sk-my-own", preset_keys={"deepseek": "sk-my-own"})
+    llm_config.save_config(custom, cfg_path)
+    assert cloud_ui.remember_voucher_if_ai("sq-BUNDLE2", bundle) is False
+    after = llm_config.load_config(cfg_path)
+    assert after.preset == "deepseek" and after.api_key == "sk-my-own"
+    assert after.preset_keys.get("hosted") == "sq-BUNDLE2"
+
+
 def test_explain_allocation_and_compare_runs():
     import pandas as pd
     from types import SimpleNamespace
@@ -842,7 +874,7 @@ def test_explain_allocation_and_compare_runs():
     eq = pd.DataFrame({"value": [1.0, 1.005, 1.01, 1.012, 1.02, 1.018], "benchmark": [1.0, 0.99, 1.01, 1.01, 1.02, 1.015]}, index=idx)
     res = SimpleNamespace(metrics={"cagr": 0.07, "volatility": 0.08, "max_drawdown": -0.05, "sharpe": 0.85},
                           stats={"risk": 3}, n_rebalances=4, equity=eq)
-    r = {"profile": SimpleNamespace(level=3, max_dd=0.15), "res": res, "R": R, "manual": False,
+    r = {"level": 3, "max_dd": 0.15, "res": res, "R": R, "manual": False,
          "rebalance": "quarterly", "weights": {"a": 0.4, "b": 0.6},
          "sleeves": [{"id": "a", "class": "equity"}, {"id": "b", "class": "bond"}]}
     alloc_checks = [{"level": "ok", "key": "alloc.dd_within", "args": {"dd": 0.05, "limit": 0.15}}]

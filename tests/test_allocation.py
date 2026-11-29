@@ -1,56 +1,22 @@
-"""风险测评与资产配置"""
+"""资产配置：风险档位、候选与组合回测"""
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from simplequant import allocation as A
-from simplequant.allocation import allocate, portfolio, questionnaire as Q, sleeves as S
+from simplequant.allocation import allocate, portfolio, sleeves as S
 from simplequant.data import library
 from conftest import make_prices
 
 
-def answers(choice):
-    """每题选同一个位置的选项（超出则取最后一项）"""
-    return {q["key"]: min(choice, len(q["options"]) - 1) for q in Q.QUESTIONS}
-
-
-# ---------------- 风险测评 ----------------
-def test_questionnaire_extremes_and_caps():
-    low, high = A.evaluate(answers(0)), A.evaluate(answers(9))
-    assert low.level == 1 and low.max_dd == 0.03 and low.years == 1
-    assert Q.MIN_SCORE <= low.score < high.score <= Q.MAX_SCORE
-    # 年龄一题的最后一项（65 岁以上）得分最低，但总分仍应在 C4 以上
-    assert high.max_dd == 0.50 and high.years == 10 and high.level >= 4
-
-    a = answers(3)
-    a["loss"] = 0                        # 不能接受任何亏损：无论总分多少只能是 C1
-    p = A.evaluate(a)
-    assert p.level == 1 and p.score_level > 1 and p.max_dd == 0.03
-    a = answers(3)
-    a["horizon"] = 0                     # 投资期限 1 年以内：最高 C2
-    assert A.evaluate(a).level <= 2
-
-
-def test_questionnaire_levels_monotonic_and_complete():
-    levels = [A.evaluate(answers(i)).level for i in range(5)]
-    assert levels == sorted(levels) and levels[0] == 1 and levels[-1] >= 4
-    with pytest.raises(ValueError):
-        A.evaluate({"age": 0})
-
-
-def test_every_question_text_bilingual():
-    for q in Q.QUESTIONS:
-        assert q["text"]["zh"] and q["text"]["en"]
-        assert all(o["text"]["zh"] and o["text"]["en"] for o in q["options"])
+# ---------------- 风险档位与默认约束 ----------------
+def test_risk_levels_bilingual_and_defaults():
+    assert set(A.LEVELS) == {1, 2, 3, 4, 5}
+    assert set(A.DEFAULT_MAX_DD) == {1, 2, 3, 4, 5}
     assert all(v["zh"] and v["en"] for v in list(A.LEVELS.values()) + list(A.LEVEL_DESC.values()))
-
-
-def test_profile_roundtrip(tmp_path):
-    p = A.evaluate(answers(2))
-    A.save_profile(p, tmp_path)
-    assert A.load_profile(tmp_path) == p
-    assert A.load_profile(tmp_path / "none") is None
+    dds = [A.DEFAULT_MAX_DD[k] for k in range(1, 6)]
+    assert dds == sorted(dds) and dds[0] > 0 and dds[-1] <= 0.50
 
 
 # ---------------- 候选与风险等级 ----------------
@@ -204,7 +170,11 @@ def test_checks():
 
 def test_config_roundtrip(tmp_path):
     cfg = A.load_config(tmp_path)
+    assert cfg["level"] == A.DEFAULT_LEVEL and cfg["max_dd"] == A.DEFAULT_MAX_DD[A.DEFAULT_LEVEL]
     assert cfg["enabled"] == [s["id"] for s in A.DEFAULT_SLEEVES] and cfg["rebalance"] == "quarterly"
+    cfg["level"], cfg["max_dd"] = 4, 0.25
     cfg["custom"].append({"id": "custom_x", "name": "x", "class": "equity", "kind": "hold", "symbol": "510300"})
     A.save_config(cfg, tmp_path)
-    assert A.all_sleeves(A.load_config(tmp_path))[-1]["id"] == "custom_x"
+    reloaded = A.load_config(tmp_path)
+    assert reloaded["level"] == 4 and reloaded["max_dd"] == 0.25
+    assert A.all_sleeves(reloaded)[-1]["id"] == "custom_x"

@@ -45,16 +45,23 @@ def _clean_path(path: str) -> str:
     return p or "/"
 
 
-def navigate(path: str, refresh_same: bool = False):
+def navigate(path: str, refresh_same: bool = False, client=None):
     """跳转路由；单页模式下若目标与当前路径相同且 refresh_same=True，原地重画子页面"""
-    client = ui.context.client
+    if client is None:
+        try:
+            client = ui.context.client
+        except RuntimeError:
+            return
+    if getattr(client, "_deleted", False):
+        return
     sp = getattr(client, "_sq_sub_pages", None)
     if refresh_same and sp is not None:
         cur = _clean_path(client.sub_pages_router.current_path)
         if cur == _clean_path(path):
             sp.refresh()
             return
-    ui.navigate.to(path)
+    with client.layout:
+        ui.navigate.to(path)
 
 
 def spa_shell(routes_map: dict):
@@ -88,6 +95,7 @@ def frame(route: str):
     with ui.column().classes("sq-main sq-page-view w-full max-w-[1200px] mx-auto px-8 pt-8 pb-24 gap-5"):
         update.banner(route)     # 新版本提示、上次更新的结果
         yield
+        ui.label(t("gui.disclaimer")).classes("sq-page-foot").mark("page_disclaimer")
 
 
 def _lang_switch():
@@ -196,6 +204,7 @@ def _sidebar(route: str, dm):
             _lang_switch()
             _theme_button(dm)
             _side_toggle()
+        ui.label(t("side.disclaimer")).classes("sq-side-note").mark("side_disclaimer")
 
     def sync_nav(new_route: str):
         sec = nav_section(new_route)

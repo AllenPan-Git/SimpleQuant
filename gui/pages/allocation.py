@@ -1,4 +1,4 @@
-"""第 7 页：资产配置（风险测评 → 配置候选 → 参考配置与组合回测）"""
+"""第 7 页：资产配置（风险约束 → 配置候选 → 规则权重试算与组合回测）"""
 
 import uuid
 
@@ -23,13 +23,13 @@ GRID = "display: grid; align-items: center; column-gap: 12px; row-gap: 6px; min-
 def page():
     with frame("/allocation"):
         page_title("/allocation", t("al.intro_short"), t("al.intro"))
-        AL = state.STATE.setdefault("al", {"answers": {}})
+        AL = state.STATE.setdefault("al", {})
         ui.label(t("al.disclaimer")).classes("sq-muted text-xs")
 
         @ui.refreshable
-        def quiz():
-            _quiz(AL, lambda: redraw())
-        quiz()
+        def constraints():
+            _constraints(AL, lambda: redraw())
+        constraints()
 
         @ui.refreshable
         def sleeves():
@@ -42,7 +42,7 @@ def page():
             ui.label(t("al.running")).classes("sq-muted text-sm")
         running.set_visibility(False)
 
-        # 已有结果时首帧先画标题、测评与配置候选以保证切页动画顺滑，下一帧再挂载双 Plotly 图表与权重表
+        # 已有结果时首帧先画标题、风险约束与配置候选以保证切页动画顺滑，下一帧再挂载双 Plotly 图表与权重表
         res_ready = {"show": not bool(AL.get("result"))}
 
         @ui.refreshable
@@ -58,27 +58,25 @@ def page():
 
         def redraw():
             res_ready["show"] = True
-            quiz.refresh()
+            constraints.refresh()
             sleeves.refresh()
             results.refresh()
 
         async def do_run():
-            prof, cfg = A.load_profile(), A.load_config()
-            if prof is None:
-                ui.notify(t("al.no_profile"), type="warning")
-                return
+            cfg = A.load_config()
             chosen = [s for s in A.all_sleeves(cfg) if s["id"] in cfg["enabled"]]
             if not chosen:
                 ui.notify(t("al.need_sleeves"), type="warning")
                 return
+            level, max_dd = cfg["level"], cfg["max_dd"]
             running.set_visibility(True)
             try:
                 R, errors = await run.io_bound(A.load_returns, chosen)
                 used = [s for s in chosen if s["id"] in R.columns]
-                sug = await run.io_bound(A.suggest, prof.level, prof.max_dd, used, R, cfg["rebalance"])
-                AL["result"] = dict(R=R, sleeves=used, errors=errors, profile=prof, rebalance=cfg["rebalance"],
-                                    suggestion=sug, weights=dict(sug["weights"]), res=sug["result"],
-                                    shifted=sug["shifted"], manual=False)
+                sug = await run.io_bound(A.suggest, level, max_dd, used, R, cfg["rebalance"])
+                AL["result"] = dict(R=R, sleeves=used, errors=errors, level=level, max_dd=max_dd,
+                                    rebalance=cfg["rebalance"], suggestion=sug, weights=dict(sug["weights"]),
+                                    res=sug["result"], shifted=sug["shifted"], manual=False)
             except Exception as e:  # noqa: BLE001
                 AL.pop("result", None)
                 ui.notify(t("bt.failed", e=e), type="negative", multi_line=True)
@@ -88,7 +86,7 @@ def page():
             results.refresh()
 
         async def rerun(weights: dict | None):
-            """weights 为 None 时恢复参考配置"""
+            """weights 为 None 时恢复规则权重"""
             r = AL["result"]
             if weights is None:
                 r.update(weights=dict(r["suggestion"]["weights"]), res=r["suggestion"]["result"],
@@ -103,69 +101,46 @@ def page():
             results.refresh()
 
 
-# ---------------- 风险测评 ----------------
-def _quiz(AL, redraw):
-    prof = A.load_profile()
-    answers = AL["answers"]
-    if prof and not answers:
-        answers.update(prof.answers)
-    is_open = prof is None or AL.get("quiz_open", False)
-    with ui.expansion(t("al.quiz"), icon="assignment", value=is_open) \
-            .classes("w-full q-card").mark("al_quiz") as exp:
-        if prof:
-            with exp.add_slot("header"):
-                with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                    ui.icon("assignment")
-                    ui.label(t("al.quiz")).classes("font-medium")
-                    ui.label(f"C{prof.level} {p(A.LEVELS[prof.level])}").classes("sq-muted text-sm")
-        body = ui.column().classes("w-full gap-4 pt-2")
-        drawn = {"ok": False}
+# ---------------- 风险约束 ----------------
+def _constraints(AL, redraw):
+    cfg = A.load_config()
+    lv = cfg["level"]
+    lg = lang()
+    sep = "，" if lg == "zh" else ", "
+    base_mix = sep.join(f"{p(A.CLASSES[c])} {pct(v, 0)}" for c, v in A.CLASS_WEIGHTS[lv].items() if v > 0)
+    with section(t("al.constraints"), "tune"):
+        hint(t("al.constraints_help_short"), t("al.constraints_help"), classes="sq-muted text-xs")
+        with ui.row().classes("w-full items-center gap-4 flex-wrap"):
+            def on_level(e):
+                if e.value is None:
+                    return
+                new_lv = int(e.value)
+                c = A.load_config()
+                if c["level"] == new_lv:
+                    return
+                c["level"] = new_lv
+                c["max_dd"] = A.DEFAULT_MAX_DD[new_lv]
+                A.save_config(c)
+                AL.pop("result", None)
+                redraw()
 
-        def ensure_quiz_body():
-            if drawn["ok"] or body.is_deleted:
-                return
-            drawn["ok"] = True
-            with body:
-                ui.label(t("al.quiz_help", n=len(A.QUESTIONS))).classes("sq-muted text-sm")
-                for i, q in enumerate(A.QUESTIONS, 1):
-                    with ui.column().classes("w-full gap-1"):
-                        ui.label(f"{i}. {p(q['text'])}").classes("font-medium")
-                        ui.radio({j: p(o["text"]) for j, o in enumerate(q["options"])}, value=answers.get(q["key"]),
-                                 on_change=lambda e, k=q["key"]: answers.__setitem__(k, e.value)) \
-                            .props("inline dense").mark(f"al_q:{q['key']}")
+            def on_dd(e):
+                if e.value is None:
+                    return
+                val = max(1.0, min(90.0, float(e.value)))
+                c = A.load_config()
+                c["max_dd"] = round(val / 100, 4)
+                A.save_config(c)
 
-                def submit():
-                    left = sum(1 for q in A.QUESTIONS if answers.get(q["key"]) is None)
-                    if left:
-                        ui.notify(t("al.quiz_incomplete", n=left), type="warning")
-                        return
-                    A.save_profile(A.evaluate(answers))
-                    AL["quiz_open"] = False
-                    AL.pop("result", None)
-                    redraw()
-                ui.button(t("al.quiz_submit"), icon="check", on_click=submit).props("unelevated no-caps") \
-                    .mark("al_submit")
-
-        def on_quiz_toggle(e):
-            AL["quiz_open"] = e.value
-            if e.value:
-                ensure_quiz_body()
-
-        exp.on_value_change(on_quiz_toggle)
-        if is_open:
-            ensure_quiz_body()
-    if prof:
-        _profile_card(prof)
-
-
-def _profile_card(prof):
-    with ui.column().classes("w-full gap-1 sq-note py-3 px-4").mark("al_profile"):
-        ui.label(t("al.level_title", c=f"C{prof.level}", name=p(A.LEVELS[prof.level]))).classes("sq-serif text-lg")
-        ui.label(p(A.LEVEL_DESC[prof.level])).classes("text-sm")
-        ui.label(t("al.level_detail", score=prof.score, min=A.MIN_SCORE, max=A.MAX_SCORE,
-                   dd=pct(prof.max_dd, 0), years=prof.years, time=prof.time)).classes("sq-muted text-xs")
-        if prof.score_level != prof.level:
-            ui.label(t("al.level_capped", s=f"C{prof.score_level}", c=f"C{prof.level}")).classes("sq-muted text-xs")
+            ui.select({k: f"C{k} {p(v)}" for k, v in A.LEVELS.items()}, label=t("al.level"), value=lv,
+                      on_change=on_level).props(DENSE).classes("w-56").mark("al_level")
+            ui.number(t("al.max_dd"), value=round(cfg["max_dd"] * 100, 1), min=1, max=90, step=1, format="%.1f",
+                      on_change=on_dd).props("outlined dense").classes("w-44") \
+                .tooltip(t("al.max_dd_help")).mark("al_max_dd")
+        with ui.column().classes("w-full gap-1 sq-note py-2 px-3").mark("al_profile"):
+            ui.label(f"C{lv} {p(A.LEVELS[lv])}：{p(A.LEVEL_DESC[lv])}" if lg == "zh"
+                     else f"C{lv} {p(A.LEVELS[lv])}: {p(A.LEVEL_DESC[lv])}").classes("text-sm")
+            ui.label(t("al.base_mix", mix=base_mix)).classes("sq-muted text-xs")
 
 
 # ---------------- 配置候选 ----------------
@@ -335,9 +310,10 @@ def _result_view_cache(r: dict, names: dict, lg: str) -> dict:
     cached = r.get("_view_cache")
     if cached and cached.get("key") == key:
         return cached
-    prof, res, R = r["profile"], r["res"], r["R"]
+    res, R = r["res"], r["R"]
+    lv, max_dd = r["level"], r["max_dd"]
     bench_cagr = A.risk_stats(res.equity["benchmark"].pct_change().dropna())["cagr"]
-    checks_list = A.checks(prof.level, prof.max_dd, res, r["shifted"], names)
+    checks_list = A.checks(lv, max_dd, res, r["shifted"], names)
     stats = {row["id"]: row for row in A.sleeve_table(R).to_dict("records")}
     eq_fig = theme.style_fig(equity_chart(res.equity, lg, t("al.chart_bench"), t("al.chart_portfolio")), dm)
     eq_h = eq_fig.layout.height or 450
@@ -356,11 +332,12 @@ def _result_view_cache(r: dict, names: dict, lg: str) -> dict:
 def _results(AL, rerun):
     lg = lang()
     r = AL["result"]
-    prof, res, R = r["profile"], r["res"], r["R"]
+    res, R = r["res"], r["R"]
+    lv, max_dd = r["level"], r["max_dd"]
     names = {s["id"]: p(s["name"]) for s in r["sleeves"]}
     classes = {s["id"]: s["class"] for s in r["sleeves"]}
     m = res.metrics
-    level = dict(c=f"C{prof.level}", name=p(A.LEVELS[prof.level]))
+    level = dict(c=f"C{lv}", name=p(A.LEVELS[lv]))
     vc = _result_view_cache(r, names, lg)
 
     with ui.element("div").classes("sq-sec"):
@@ -372,7 +349,7 @@ def _results(AL, rerun):
         for sid, e in r["errors"].items():
             notice(t("al.sleeve_failed", name=all_names.get(sid, sid), e=e), "warning", "warning")
     bench_cagr = vc["bench_cagr"]
-    args = dict(cagr=pct(m["cagr"]), vol=pct(m["volatility"]), dd=pct(m["max_drawdown"]), limit=pct(-prof.max_dd, 0),
+    args = dict(cagr=pct(m["cagr"]), vol=pct(m["volatility"]), dd=pct(m["max_drawdown"]), limit=pct(-max_dd, 0),
                 bench=pct(bench_cagr))
     ui.html(t("al.lede_manual", **args) if r["manual"] else t("al.lede", **level, **args)).classes("sq-lede my-3")
 
@@ -564,6 +541,7 @@ def _weights_table(r, names, rerun, stats: dict | None = None):
     edit = {sid: round(w / total * 100, 1) for sid, w in r["weights"].items()}
     ui.label(t("al.weights_title")).classes("font-semibold pt-4")
     hint(t("al.weights_help_short"), t("al.weights_help"), classes="sq-muted text-xs")
+    ui.label(t("al.result_disclaimer")).classes("sq-muted text-xs")
     cols = ["name", "class", "risk", "weight", "cagr", "volatility", "max_drawdown", "return_contrib", "risk_contrib"]
     with ui.element("div").classes("w-full overflow-x-auto"):
         with ui.element("div").style(GRID + "; grid-template-columns: 2fr 1.2fr 0.7fr 110px repeat(5, 1fr)") \

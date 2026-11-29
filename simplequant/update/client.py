@@ -176,7 +176,7 @@ class Updater:
         if self.status.state == "ready":
             return      # 已下载好的更新先装上；更新的版本等下次启动再检查（联网失败也不会把 ready 改成出错）
         self._set(state="checking", error="", detail="")
-        rel = self._latest()
+        rel, m = self._latest_and_manifest()
         if mf.parse_version(rel["version"]) <= mf.parse_version(self.current):
             self._set(state="latest", version=rel["version"])
             return
@@ -184,7 +184,6 @@ class Updater:
         if not self.installable:
             self._set(state="available", size=0, full=False)
             return
-        m = self._manifest(rel)
         self._plan = self._make_plan(m, rel)
         self._set(state="available", size=self._plan["asset"]["size"], done=0, full=self._plan["full"])
         if self._plan["asset"]["size"] <= AUTO_DOWNLOAD_MB * 1e6:
@@ -198,19 +197,45 @@ class Updater:
         except requests.RequestException as e:
             raise UpdateError("network", f"{type(e).__name__}: {e}") from e
 
+    def _fetch_release(self, url: str) -> dict:
+        try:
+            d = self._get(url).json()
+            return {"version": d["tag_name"].lstrip("vV"), "notes": strip_download(d.get("body") or ""),
+                    "page": d.get("html_url") or cfg.RELEASES_PAGE,
+                    "assets": {a["name"]: a["browser_download_url"] for a in d.get("assets", [])}}
+        except UpdateError:
+            raise
+        except (ValueError, KeyError, TypeError) as e:
+            raise UpdateError("network", f"bad response: {e}") from e
+
     def _latest(self) -> dict:
         """{version, notes, page, assets: {文件名: 下载地址}}；按 SOURCES 顺序尝试"""
         err = UpdateError("network", "no source")
         for url in self.sources:
             try:
-                d = self._get(url).json()
-                return {"version": d["tag_name"].lstrip("vV"), "notes": strip_download(d.get("body") or ""),
-                        "page": d.get("html_url") or cfg.RELEASES_PAGE,
-                        "assets": {a["name"]: a["browser_download_url"] for a in d.get("assets", [])}}
+                return self._fetch_release(url)
             except UpdateError as e:
                 err = e
-            except (ValueError, KeyError, TypeError) as e:
-                err = UpdateError("network", f"bad response: {e}")
+        raise err
+
+    def _latest_and_manifest(self) -> tuple[dict, dict | None]:
+        """按 SOURCES 顺序尝试：若首选源清单拉取失败（网络错误），自动回退到下一个源"""
+        err = UpdateError("network", "no source")
+        for url in self.sources:
+            try:
+                rel = self._fetch_release(url)
+            except UpdateError as e:
+                err = e
+                continue
+            if mf.parse_version(rel["version"]) <= mf.parse_version(self.current) or not self.installable:
+                return rel, None
+            self._set(version=rel["version"], notes=rel["notes"], page=rel["page"])
+            try:
+                return rel, self._manifest(rel)
+            except UpdateError as e:
+                if e.kind != "network":
+                    raise
+                err = e
         raise err
 
     def _manifest(self, rel: dict) -> dict:

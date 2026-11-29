@@ -246,8 +246,8 @@ def _pack_section(SP, st, pack_name: str, reload_all, default_open: bool = False
     from gui import cloud_ui, state
 
     cfg = llm.load_config()
-    saved_code = ""
-    if cfg:
+    saved_code = str(state.STATE.pop("pack_code", "") or "").strip()
+    if not saved_code and cfg:
         saved_code = (cfg.preset_keys or {}).get("hosted", "") or (cfg.api_key if cfg.preset == "hosted" else "")
     local_rec = llm.get_imported_cloud_pack(pack_name)
     force_open = bool(state.STATE.pop("open_pack", False))
@@ -333,11 +333,17 @@ def _pack_section(SP, st, pack_name: str, reload_all, default_open: bool = False
                     ver = meta.get("version") or remote_ver
                     if ver or remote_uploaded:
                         llm.record_imported_cloud_pack(pack_name, version=ver, uploaded=remote_uploaded)
-                    return n, left
+                    quota = None
+                    try:
+                        quota = llm.query_quota(code, timeout=8.0, lang=lang())
+                    except Exception:  # noqa: BLE001 - 余量刷新失败不影响数据包导入结果
+                        quota = None
+                    return n, left, quota
 
             try:
-                n, left = await run.io_bound(work)
+                n, left, quota = await run.io_bound(work)
                 cloud_ui.invalidate_quota()
+                cloud_ui.remember_voucher_if_ai(code, quota)
                 if c_out.is_deleted:
                     return
                 deducted = meta.get("deducted", True)

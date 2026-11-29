@@ -86,7 +86,7 @@ A 股交易规则：100 股整手（按真实股价计算，复权数据附带�
 
 ## 安装
 
-支持 Windows 10 / 11（64 位）、macOS 11 及以上（Apple 芯片）、Linux（x86_64）。在本仓库的 **Releases** 页面下载对应的文件：
+支持 Windows 10 / 11（64 位）、macOS 11 及以上（Apple 芯片）、Linux（x86_64）。推荐在官网 [**simplequant.org/#download**](https://simplequant.org/#download) 直接高速下载安装包（Cloudflare R2 分发，免登录），也可以在本仓库的 **Releases** 页面下载对应的文件：
 
 | 系统 | 文件 |
 |---|---|
@@ -96,7 +96,7 @@ A 股交易规则：100 股整手（按真实股价计算，复权数据附带�
 
 Intel 芯片的 Mac 最后支持的版本是 [0.2.5](https://github.com/AllenPan-Git/SimpleQuant/releases/tag/v0.2.5)，已安装的可以继续使用，之后的版本不再提供。
 
-GitHub 下载较慢时，可使用国内网盘（123 云盘，无需登录，提取码 `ZfDO`）：<https://1829763294.share.123pan.cn/123pan/mv2ejv-wbhtA?pwd=ZfDO>
+备用国内网盘（123 云盘，无需登录，提取码 `ZfDO`）：<https://1829763294.share.123pan.cn/123pan/mv2ejv-wbhtA?pwd=ZfDO>
 
 安装后，在「01 数据」页下载所需数据（AKShare、BaoStock 均为免费数据源）。
 
@@ -116,7 +116,7 @@ GitHub 下载较慢时，可使用国内网盘（123 云盘，无需登录，提
 2. 界面所需的 Qt 组件已内置。较精简的发行版如提示缺少系统库，Debian / Ubuntu 可安装：`sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libegl1`。
 
 ### 说明
-- **自动更新**（Windows 0.1.1 起；macOS、Linux 自首个版本起）：程序启动后在后台检查 GitHub Releases 上的新版本，通常只下载有变化的文件；下载完成后提示重启，重启时替换文件并自动重新打开。需要下载完整安装包（超过 30 MB）时先询问。更新文件经签名与 SHA256 校验，替换失败时保留原版本。可在「设置」页手动检查或关闭自动检查；无法连接 GitHub 时，可在 Releases 页面手动下载新版本。Windows 0.1.0 需手动安装一次新版本。
+- **自动更新**（Windows 0.1.1 起；macOS、Linux 自首个版本起）：程序启动后在后台检查更新（优先走 Cloudflare R2 节点，失败时自动回退到 GitHub Releases），通常只下载有变化的文件；下载完成后提示重启，重启时替换文件并自动重新打开。需要下载完整安装包（超过 30 MB）时先询问。更新文件经签名与 SHA256 校验，替换失败时保留原版本。可在「设置」页手动检查或关闭自动检查；无法自动更新时，可在官网或 Releases 页面手动下载新版本。Windows 0.1.0 需手动安装一次新版本。
 - **数据目录**（行情库、选股数据、模拟账户、保存的策略、AI 模型设置）：Windows 为 `%LOCALAPPDATA%\SimpleQuant`，macOS 为 `~/Library/Application Support/SimpleQuant`，Linux 为 `~/.local/share/SimpleQuant`（设置了 `XDG_DATA_HOME` 时位于其下）。升级与卸载均不会删除这些数据。可在「设置 → 数据保存位置」移到其他磁盘（复制后重启生效，原位置的数据随后自动删除）。报错日志位于数据目录下的 `logs/app.log`。
 - **模拟盘每日自动运行**：在「模拟盘」页一键设置。Windows 使用任务计划程序，macOS 使用 launchd，Linux 使用 systemd 用户定时器（没有 systemd 时使用 crontab）。
 - **命令行**：`SimpleQuant --paper` 不打开界面、直接推进全部模拟账户（定时任务即使用此命令）；`SimpleQuant --run-script 选股.py` 运行导出的选股脚本。macOS 上的可执行文件为 `/Applications/SimpleQuant.app/Contents/MacOS/SimpleQuant`。

@@ -950,7 +950,10 @@ Rules:
 def allocation_summary(r: dict, names: dict, class_labels: dict, level_label: str,
                        checks: list[dict] | None = None, lang: str = "zh") -> dict:
     """把资产配置结果 dict（allocation.py 的 AL['result']）整理成紧凑的统计摘要"""
-    prof, res, R = r["profile"], r["res"], r["R"]
+    prof = r.get("profile")
+    level = r.get("level", getattr(prof, "level", 3))
+    max_dd = r.get("max_dd", getattr(prof, "max_dd", 0.20))
+    res, R = r["res"], r["R"]
     m = res.metrics or {}
     classes = {s["id"]: s["class"] for s in r["sleeves"]}
     weights = r.get("weights") or {}
@@ -996,9 +999,9 @@ def allocation_summary(r: dict, names: dict, class_labels: dict, level_label: st
             corr_pairs.sort(key=lambda x: -abs(x[2]))
     out = {
         "risk_profile": {
-            "level": f"C{prof.level}",
+            "level": f"C{level}",
             "label": level_label,
-            "max_dd_limit": _r(-float(prof.max_dd), 4),
+            "max_dd_limit": _r(-float(max_dd), 4),
             "manual_weights": bool(r.get("manual")),
         },
         "period": {

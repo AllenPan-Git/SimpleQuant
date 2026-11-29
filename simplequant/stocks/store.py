@@ -219,6 +219,7 @@ def listed_snapshots(basics: pd.DataFrame, dates) -> pd.DataFrame:
 HEAD_SLACK_DAILY = pd.Timedelta(days=15)      # 起始日落在长假里时，第一根 K 线最多晚这么多天
 HEAD_SLACK_REPORT = pd.Timedelta(days=183)    # 新股的第一份财报一般在上市前后半年内
 HEAD_SLACK_DIV = pd.Timedelta(days=366)       # 年度分红：起始年（或上市）之后一年内一般会有一次除权
+DIV_RECHECK_DAYS = 30                         # 复权因子未变时，分红数据的最长兜底复查间隔（天）
 
 
 def _missing_head(first, start, ipo, slack) -> bool:
@@ -508,11 +509,28 @@ class StockStore:
         p = self.root / "div_manifest.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
+    def _adj_changed_since(self, code: str, since: dt.date) -> bool:
+        """本地日线的后复权因子在 since（含）之后是否相对之前发生过跳变；无本地日线时保守返回 True"""
+        if not self.has(code):
+            return True
+        s = pd.read_parquet(self._path(code), columns=["adj_factor"])["adj_factor"].dropna()
+        if s.empty:
+            return True
+        ts = pd.Timestamp(since)
+        recent = s[s.index >= ts]
+        if recent.empty:
+            return False
+        prev = s[s.index < ts]
+        base = float(prev.iloc[-1]) if len(prev) else float(recent.iloc[0])
+        if base <= 0:
+            return True
+        return bool(((recent - base).abs() / base >= 1e-6).any())
+
     def plan_dividends(self, codes: list[str], start_year: int, today: dt.date | None = None) -> dict:
         """
-        新股票下全部年份；已有的从上次检查那年重下到今年；今天已检查过的跳过。
-        按除权除息日所在年份查询，上次检查之前那些年的分红已经定了，不用每天重下（每只每天少一次请求）。
-        1～2 月仍连去年一起重下，以防数据源晚几天才补上年底除权的分红；没有检查记录的（旧版下载的）也从去年起
+        新股票下全部年份；已有的平时只在本地日线的后复权因子发生变化时重查（除权除息必改复权因子），
+        复权因子未变时最多隔 DIV_RECHECK_DAYS 天兜底重查一次；今天已检查过的跳过。
+        重查时从上次检查那年到今年（往年已定，不用重下）；1～2 月连去年一起；没有检查记录的从去年起
         """
         from .dividends import years
         today = today or dt.date.today()
@@ -531,6 +549,10 @@ class StockStore:
                     jobs[code] = (ys,)
                     continue
             if (last := manifest.get(code)) != today.isoformat():
+                if last:
+                    last_date = dt.date.fromisoformat(last)
+                    if (today - last_date).days < DIV_RECHECK_DAYS and not self._adj_changed_since(code, last_date):
+                        continue
                 since = int(last[:4]) if last else today.year - 1
                 if today.month <= 2:
                     since = min(since, today.year - 1)

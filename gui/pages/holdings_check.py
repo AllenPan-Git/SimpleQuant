@@ -1,10 +1,11 @@
-"""工具页「持仓诊断」：输入持仓（逐只添加、粘贴、读取模拟账户），与所选股票池对照（核心见 simplequant/stocks/diagnosis.py）"""
+"""工具页「持仓诊断」：检查本地股票和 ETF 持仓，股票可与所选股票池对照。"""
 
 import numpy as np
 import pandas as pd
 from nicegui import background_tasks, run, ui
 
 from simplequant import llm, telemetry
+from simplequant.data import local_funds
 from simplequant.stocks import StockStore, UNIVERSES, today
 from simplequant.stocks import diagnosis as D
 from simplequant.stocks import overview as O
@@ -41,7 +42,8 @@ def diag_tab(SP, get_panel):
     stock_pools = [u for u in UNIVERSES if U.kind(u) == "stock"]
     if hd["pool"] not in stock_pools:
         hd["pool"] = SP["universe"] if SP["universe"] in stock_pools else "hs300"
-    basics = _basics()
+    funds = local_funds.datasets()
+    basics = local_funds.securities(_basics(), funds)
     names = _names(basics)
 
     ui.label(t("hd.intro")).classes("sq-muted text-sm")
@@ -74,6 +76,9 @@ def diag_tab(SP, get_panel):
         draw_list()
 
     def draw_list():
+        pool.set_visibility(not hd["holdings"] or any(
+            h["code"] not in funds and not local_funds.is_code(h["code"]) for h in hd["holdings"]
+        ))
         list_box.clear()
         with list_box:
             if not hd["holdings"]:
@@ -143,7 +148,7 @@ def diag_tab(SP, get_panel):
 
     def account_dialog():
         from simplequant.paper.account import list_accounts
-        accs = [(a, D.from_account(a.state())) for a in list_accounts()]
+        accs = [(a, D.from_account(a.state(), funds)) for a in list_accounts()]
         accs = [(a, h) for a, h in accs if h]
         with ui.dialog() as dlg, ui.card().classes("w-[480px] max-w-full gap-3").mark("hd_account_dialog"):
             if not accs:
@@ -168,11 +173,21 @@ def diag_tab(SP, get_panel):
 
 def run_check(hd, out, get_panel, SP):
     out.clear()
+    request = object()
+    hd["request"] = request
     if not hd["holdings"]:
         return
-    universe = hd["pool"]
+    holdings = [h.copy() for h in hd["holdings"] if h["shares"] > 0]
+    if not holdings:
+        return
+    funds = local_funds.datasets()
+    codes = [h["code"] for h in holdings if h["code"] not in funds and not local_funds.is_code(h["code"])]
+    for h in holdings:
+        if local_funds.is_code(h["code"]):
+            funds.setdefault(h["code"], [])
+    universe = hd["pool"] if codes else None
     st = StockStore()
-    if not U.ready(universe, st):
+    if universe is not None and not U.ready(universe, st):
         with out:
             notice(t("hd.pool_missing", u=p(UNIVERSES[universe]["label"])), "info")
         return
@@ -182,21 +197,24 @@ def run_check(hd, out, get_panel, SP):
             ui.label(t("hd.loading")).classes("sq-muted")
 
     def work():
+        if universe is None:
+            return D.diagnose(holdings, None, None, funds)
         end = U.load_benchmark(universe, st).index[-1]
         start, e = D.panel_start(end), str(end.date())
         pool_panel = get_panel(universe, start, e)
-        codes = [h["code"] for h in hd["holdings"]]
-        return D.diagnose(hd["holdings"], pool_panel, D.build_hold_panel(st, universe, codes, start, e))
+        return D.diagnose(holdings, pool_panel, D.build_hold_panel(st, universe, codes, start, e), funds)
 
     async def load():
         try:
             res = await run.io_bound(work)
         except Exception as ex:  # noqa: BLE001 - 数据文件损坏等：说明原因
-            if out.is_deleted:              # 计算途中离开了页面
+            if out.is_deleted or wait.is_deleted:
                 return
             wait.delete()
             with out:
                 notice(f"{type(ex).__name__}: {ex}", "error", "error")
+            return
+        if hd.get("request") is not request:
             return
         hd["result"], hd["result_pool"], hd["ai_report"] = res, universe, None
         if out.is_deleted:
@@ -208,17 +226,22 @@ def run_check(hd, out, get_panel, SP):
 
 
 # ================= 结果 =================
-def _render(d: D.Diagnosis, universe: str, SP, rerun, hd: dict | None = None):
+def _render(d: D.Diagnosis, universe: str | None, SP, rerun, hd: dict | None = None):
     lg = lang()
-    uname = p(UNIVERSES[universe]["label"])
+    uname = p(UNIVERSES[universe]["label"]) if universe else None
     names = dict(zip(d.holdings["code"], d.holdings["name"]))
     label = lambda c: f"{names.get(c, c)}（{code6(c)}）" if lg == "zh" else f"{names.get(c, c)} ({code6(c)})"
     sep = "、" if lg == "zh" else ", "
     _problems(d, SP, rerun, sep)
+    if d.unadjusted_funds:
+        notice(t("hd.fund_unadjusted", codes=sep.join(map(code6, d.unadjusted_funds))), "info")
     if d.holdings.empty:
+        if d.corr is not None:
+            _render_risk(d, uname, sep)
         return
     h = d.holdings
-    ui.label(t("hd.asof", d=d.asof.date(), u=uname, n=d.pool_size)).classes("sq-caption")
+    caption = t("hd.asof", d=d.asof.date(), u=uname, n=d.pool_size) if uname else t("hd.asof_only", d=d.asof.date())
+    ui.label(caption).classes("sq-caption")
 
     c = d.concentration
     with ui.grid().classes("w-full gap-3 grid-cols-2 md:grid-cols-6"):
@@ -227,30 +250,39 @@ def _render(d: D.Diagnosis, universe: str, SP, rerun, hd: dict | None = None):
         metric_tile(t("hd.top1"), f"{c['top1']:.1%}")
         metric_tile(t("hd.top3"), f"{c['top3']:.1%}")
         metric_tile(t("hd.eff_n"), f"{c['effective_n']:.1f}", help_text=t("hd.eff_n_help"))
-        metric_tile(t("hd.n_ind"), str(c["industries"]))
+        if uname:
+            metric_tile(t("hd.n_ind"), str(c["industries"]))
 
-    _ai_holdings_box(d, uname, hd if hd is not None else SP.setdefault("hd", {}))
+    _ai_holdings_box(d, uname or t("hd.no_benchmark"), hd if hd is not None else SP.setdefault("hd", {}))
 
-    # 各股明细：点击一行打开个股概览
     ui.label(t("hd.sec_hold")).classes("sq-serif text-base font-semibold mt-2")
     labels = {label(r.code): r.code for r in h.itertuples()}
     pct = lambda v, x: f"{_num(v)}（{_num(x, '{:.0f}')}）" if np.isfinite(v) else ""
     df = pd.DataFrame({
         t("hd.col_stock"): [label(r.code) for r in h.itertuples()],
         t("hd.col_shares"): h["shares"].map("{:,.0f}".format),
-        t("hd.col_price"): h["price"].map(_num),
+        t("hd.col_price"): [_num(r.price, "{:.3f}" if r.code in d.fund_codes else "{:.2f}") for r in h.itertuples()],
         t("hd.col_value"): h["value"].map("{:,.0f}".format),
         t("hd.col_weight"): (h["weight"] * 100).map("{:.1f}".format),
-        t("hd.col_industry"): h["industry"].map(_industry),
-        t("hd.style_mcap"): [t("hd.mcap_value", v=v / 1e8, w=v / 1e9) + f"（{_num(x, '{:.0f}')}）"
-                             if np.isfinite(v) else "" for v, x in zip(h["mcap"], h["mcap_pct"])],
-        **{t(f"hd.style_{k}"): [pct(v, x) for v, x in zip(h[k], h[f"{k}_pct"])] for k in ("pe", "pb", "dy", "roe")},
     })
+    if uname:
+        df[t("hd.col_industry")] = h["industry"].map(_industry)
+        df[t("hd.style_mcap")] = [t("hd.mcap_value", v=v / 1e8, w=v / 1e9) + f"（{_num(x, '{:.0f}')}）"
+                                 if np.isfinite(v) else "" for v, x in zip(h["mcap"], h["mcap_pct"])]
+        for k in ("pe", "pb", "dy", "roe"):
+            df[t(f"hd.style_{k}")] = [pct(v, x) for v, x in zip(h[k], h[f"{k}_pct"])]
     tbl = df_table(df).props("wrap-cells").classes("cursor-pointer").mark("hd_table")
-    tbl.on("rowClick", lambda e: overview_dialog(labels[e.args[1][t("hd.col_stock")]], SP))
-    ui.label(t("sp.pick_open")).classes("sq-muted text-xs")
+    def open_position(e):
+        code = labels[e.args[1][t("hd.col_stock")]]
+        overview_dialog(code, SP, fund=code in d.fund_codes)
+    tbl.on("rowClick", open_position)
+    ui.label(t("hd.open_security")).classes("sq-muted text-xs")
+    if uname:
+        _render_stock_comparison(d)
+    _render_risk(d, uname, sep)
 
-    # 风格
+
+def _render_stock_comparison(d):
     ui.label(t("hd.sec_style")).classes("sq-serif text-base font-semibold mt-2")
     rows = []
     for k in D.STYLE:
@@ -267,9 +299,11 @@ def _render(d: D.Diagnosis, universe: str, SP, rerun, hd: dict | None = None):
     df_table(pd.DataFrame({t("hd.col_industry"): ind["industry"].map(_industry),
                            t("hd.col_weight"): (ind["weight"] * 100).map("{:.1f}".format),
                            t("hd.col_pool_w"): (ind["pool_weight"] * 100).map("{:.1f}".format)})).mark("hd_ind")
-    ui.label(t("hd.ind_note")).classes("sq-caption")
+    ui.label(t("hd.ind_stock_only" if d.fund_codes else "hd.ind_note")).classes("sq-caption")
 
-    # 相关性
+
+def _render_risk(d, uname, sep):
+    lg = lang()
     ui.label(t("hd.sec_corr")).classes("sq-serif text-base font-semibold mt-2")
     if d.corr is None:
         ui.label(t("hd.corr_one")).classes("sq-muted text-sm")
@@ -286,31 +320,36 @@ def _render(d: D.Diagnosis, universe: str, SP, rerun, hd: dict | None = None):
     # 假设持有一年
     if d.curve is not None:
         ui.label(t("hd.sec_perf")).classes("sq-serif text-base font-semibold mt-2")
-        bench = t("hd.bench_tr" if d.bench_total_return else "hd.bench_price", u=uname)
-        pf, bm = d.perf["portfolio"], d.perf["benchmark"]
+        bench = t("hd.bench_tr" if d.bench_total_return else "hd.bench_price", u=uname) if uname else None
+        pf, bm = d.perf["portfolio"], d.perf.get("benchmark")
         with ui.grid().classes("w-full gap-3 grid-cols-2 md:grid-cols-4"):
             for k, key in (("total_return", "hd.ret"), ("volatility", "hd.vol"), ("max_drawdown", "hd.mdd")):
-                metric_tile(t(key), f"{pf[k]:.1%}", delta=t("hd.bench_delta", v=f"{bm[k]:.1%}"))
-            metric_tile(t("hd.beta"), _num(d.perf["beta"]))
+                metric_tile(t(key), f"{pf[k]:.1%}", delta=t("hd.bench_delta", v=f"{bm[k]:.1%}") if bm else None)
+            if bm:
+                metric_tile(t("hd.beta"), _num(d.perf["beta"]))
         with ui.card().classes("w-full p-2"):
             plot(equity_chart(d.curve, lg, benchmark_label=bench, strategy_label=t("hd.holdings_label")))
-        ui.label(t("hd.perf_note", n=D.LOOKBACK_DAYS, b=bench)).classes("sq-caption")
+        note = t("hd.perf_note", n=D.LOOKBACK_DAYS, b=bench) if bench and not d.unadjusted_funds else t("hd.perf_local", n=D.LOOKBACK_DAYS)
+        ui.label(note).classes("sq-caption")
         if d.short_history:
             ui.label(t("hd.perf_short", d=d.curve.index[0].date())).classes("sq-caption")
 
 
 def _problems(d: D.Diagnosis, SP, rerun, sep):
-    """缺数据、数据旧、对照日没有价格：提示，缺的可以只下载这几只"""
+    """提示未计入的证券，并保留股票的按标的下载入口。"""
     stale = d.holdings.loc[d.holdings["stale"], "code"].tolist() if len(d.holdings) else []
-    if d.unpriced:
-        notice(t("hd.unpriced", d=d.asof.date(), codes=sep.join(code6(c) for c in d.unpriced)), "info")
-    need = d.missing + stale
+    for codes, stock_key, fund_key in (
+        (d.unpriced, "hd.unpriced", "hd.fund_unpriced"),
+        (d.missing, "hd.missing", "hd.fund_missing"),
+        (stale, "hd.stale", "hd.fund_stale"),
+    ):
+        for key, members in ((stock_key, [c for c in codes if c not in d.fund_codes]),
+                             (fund_key, [c for c in codes if c in d.fund_codes])):
+            if members:
+                notice(t(key, d=d.asof.date() if d.asof is not None else "", codes=sep.join(map(code6, members))), "info")
+    need = [c for c in d.missing + stale if c not in d.fund_codes]
     if not need:
         return
-    if d.missing:
-        notice(t("hd.missing", codes=sep.join(code6(c) for c in d.missing)), "info")
-    if stale:
-        notice(t("hd.stale", codes=sep.join(code6(c) for c in stale)), "warning", "warning")
     start, end = SP["dl"]["start"], today()
     with ui.row().classes("items-center gap-3"):
         btn = ui.button(t("hd.download"), icon="download").props("outline no-caps").mark("hd_download")

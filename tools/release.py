@@ -1,29 +1,27 @@
 """
-发布新版本（只在发布者本机运行）
+发布新版本（默认全云端测试与三平台打包，本机一步到底）
 
     .venv\\Scripts\\python tools\\release.py keygen        第一次：生成更新签名密钥，并把公钥写进 simplequant/update/__init__.py
-    .venv\\Scripts\\python tools\\release.py               打包 → 清单与签名 → 补丁包 → 打标签 → 上传为 GitHub 草稿
-    .venv\\Scripts\\python tools\\release.py --no-upload   只打包并生成发布文件（dist\\release\\<版本>\\），不打标签、不上传
-    .venv\\Scripts\\python tools\\release.py --no-build    用已生成的发布文件直接上传（上次上传中断时）
-    .venv\\Scripts\\python tools\\release.py --sign-only   只给 macOS / Linux 的清单签名（上次没等到 GitHub Actions 打包完时）
-    .venv\\Scripts\\python tools\\release.py publish     发布草稿：按 CHANGELOG.md 更新说明，等 Actions 全部通过后公开
-    .venv\\Scripts\\python tools\\release.py --publish   上传、签名之后接着发布（不再到网页上点 Publish）
-    python tools/release.py ci                         GitHub Actions 里调用：生成本平台的清单（未签名）与补丁包并上传
+    .venv\\Scripts\\python tools\\release.py               一步到底：建草稿 → 推标签 → 等 Actions 三平台测试与打包 → 本机签名 → 公开（自动触发云端同步 R2）
+    .venv\\Scripts\\python tools\\release.py --yes         同上，跳过确认提示
+    .venv\\Scripts\\python tools\\release.py --draft       建草稿、推标签并签完三平台清单后停在草稿，不自动公开
+    .venv\\Scripts\\python tools\\release.py --sign-only   上次等待中断时接着签名（默认签完直接公开；加 --draft 则停在草稿）
+    .venv\\Scripts\\python tools\\release.py publish       公开草稿：按 CHANGELOG.md 更新说明，等 Actions 全部通过后公开
+    .venv\\Scripts\\python tools\\release.py --local-build 兜底：在本机打包 Windows 并上传，仅 macOS / Linux 走 Actions
+    .venv\\Scripts\\python tools\\release.py --no-upload   只在本机打包 Windows 并生成 dist\\release\\<版本>\\，不打标签、不上传
+    .venv\\Scripts\\python tools\\release.py sync-r2       手动把已发布的 GitHub Release 同步到 Cloudflare R2（默认最新正式版，或 --version 指定）
+    python tools/release.py build-win                    GitHub Actions 里调用：打包 Windows exe 与 Setup.exe
+    python tools/release.py ci --upload                  GitHub Actions 里调用：生成本平台清单（未签名）与补丁包并上传到草稿
 
-三个系统（PyInstaller 不能交叉编译）：
-    Windows：本机打包（安装包 + manifest.json），与以前相同
-    macOS / Linux：推送标签后 GitHub Actions（.github/workflows/build.yml）在各系统上打包，`release.py ci` 把
-        dmg / tar.gz、补丁包、未签名的 manifest-<平台>.json 上传到同一个草稿；
-        本机的 release.py 等它们上传完，下载这几个清单（很小）签名，再上传 .sig。私钥始终只在本机
+三个系统（PyInstaller 不能交叉编译，全在 GitHub Actions 各自系统上并行测试与打包）：
+    - 推送 v* 标签后，.github/workflows/build.yml 在 Windows / macOS / Linux 上并行跑全量测试、打包、冒烟测试，
+      由 `release.py ci --upload` 上传安装包、补丁包、未签名的 manifest*.json 到草稿；
+    - 本机的 release.py 只下载 3 个清单文件（共约 1 MB），用本机私钥签名并上传 .sig（私钥始终不出本机）；
+    - 等 Actions 全部通过后自动公开 Release，随即触发 .github/workflows/sync-r2.yml 在云端同步到 Cloudflare R2。
+    - 全程无需在本机跑全量测试或打包，本机流量 < 2 MB。
 
 发布前：改好 simplequant/__init__.py 的版本号，在 CHANGELOG.md 把「未发布」改成「<版本>（日期）」，
-        测试通过，提交并推送到 GitHub。发布说明的「更新内容」「Changes」两节取自 CHANGELOG.md。
-上传后：草稿对外不可见；运行 release.py publish（或一开始就加 --publish）才公开，用户的程序这时才会检测到新版本。
-        发布前想改说明：改 CHANGELOG.md 后运行 publish 即可（会重新生成正文），也可以在网页上改好后点 Publish。
-
-补丁包：与之前最多 MAX_PATCHES 个版本各比一次，只打包变化的文件。旧版本的清单先找 dist\\release\\，
-        没有就从 GitHub 下载（并验证签名）。打包时固定 PYTHONHASHSEED、SOURCE_DATE_EPOCH，
-        依赖没变时 exe 和 base_library.zip 逐字节相同，只改代码的版本补丁只有几十 KB。
+        提交并推送到 GitHub。发布说明的「更新内容」「Changes」两节取自 CHANGELOG.md。
 
 密钥与令牌放在 %USERPROFILE%\\.simplequant-release\\（不在项目里，不会被提交）：
     signing_key        Ed25519 私钥（十六进制）。务必备份：丢失后已安装的程序无法再验证新版本，只能手动重装
@@ -63,9 +61,17 @@ OUT_ROOT = DIST / "release"
 API = f"https://api.github.com/repos/{os.environ.get('GITHUB_REPOSITORY') or cfg.REPO}"
 MAX_PATCHES = 5
 UNIX_TARGETS = ["macos-arm64", "linux-x86_64"]     # 与 .github/workflows/build.yml 的矩阵一致（Intel Mac 最后支持 0.2.5）
+ALL_TARGETS = ["windows", *UNIX_TARGETS]           # 全云端打包时的三平台清单
 LAST_INTEL = "0.2.5"     # Intel Mac（macos-x86_64）最后支持的版本，发布说明里注明
 CI_WAIT_MIN = 45
-MIRROR_URL = "https://1829763294.share.123pan.cn/123pan/mv2ejv-wbhtA?pwd=ZfDO"     # 123 云盘（提取码 ZfDO），发新版时手动把安装包传进去
+MIRROR_URL = "https://1829763294.share.123pan.cn/123pan/mv2ejv-wbhtA?pwd=ZfDO"     # 123 云盘（提取码 ZfDO），备用镜像
+SITE_DOWNLOAD_URL = "https://simplequant.org/#download"
+R2_BUCKET = "simplequant-releases"
+R2_PUBLIC_BASE = cfg.R2_BASE
+R2_KEEP_VERSIONS = 2       # R2 仅保留最近 N 个正式版本的资产（当前最新版 + 1 个旧版缓冲），控制免费存储占用
+R2_SKIP_SUBSTRINGS = ("linux-x86_64",)   # Linux 装机极少且包体较大，保留走 GitHub Releases
+WRANGLER_MAX_BYTES = 300 * 1024 * 1024   # wrangler r2 object put 单文件上限 300 MiB
+WRANGLER_DIR = Path(os.environ.get("SIMPLEQUANT_WRANGLER_DIR") or (ROOT.parent / "SimpleQuant-site" / "worker"))
 # 固定的打包环境：两次打包同样的代码得到相同的文件（见文件开头）
 BUILD_ENV = {"PYTHONHASHSEED": "0", "SOURCE_DATE_EPOCH": "1735689600"}
 
@@ -244,7 +250,8 @@ def release_notes(version: str, installer: str) -> str:
         f"| macOS 11 及以上（Apple 芯片：M1 / M2 / M3 / M4…） | {a(arm)} |\n"
         f"| Linux（x86_64） | {a(lin)} |\n\n"
         f"Intel 芯片的 Mac 最后支持的版本是 [{LAST_INTEL}]({intel})，已安装的可以继续使用，此后的版本不再提供。\n\n"
-        f"国内下载慢可以用 123 云盘：{MIRROR_URL}\n\n"
+        f"官网直连高速下载（Cloudflare 节点，无需登录）：{SITE_DOWNLOAD_URL}\n"
+        f"备用国内网盘（123 云盘）：{MIRROR_URL}\n\n"
         f"macOS 版未经 Apple 公证，第一次打开会被拦下：请在「系统设置 → 隐私与安全性」中点「仍要打开」，"
         f"或在终端运行 `xattr -dr com.apple.quarantine /Applications/SimpleQuant.app`。\n\n"
         f"下方「Assets」中的其余文件（manifest、`-from-` 增量包）供程序自动更新使用，无需下载。\n\n"
@@ -314,15 +321,14 @@ def check_git(version: str):
             die(f"标签 {tag} 已存在且不是当前提交；版本号是否忘了改？")
 
 
-def upload(version: str, out: Path, token: str) -> dict:
+def create_draft_and_tag(version: str, token: str) -> dict:
+    """建草稿并推标签（不上传大文件；触发 GitHub Actions 三平台并行测试与打包）"""
     s = github(token)
     tag = f"v{version}"
     rel = find_release(s, tag)
     if rel and not rel["draft"]:
         die(f"{tag} 已经发布过；要发新版本请先改版本号")
-
-    # 先建草稿再推送标签：标签触发 GitHub Actions 打包 macOS / Linux 版，要上传到这个草稿里
-    body = (out / "release_notes.md").read_text(encoding="utf-8")
+    body = release_notes(version, f"SimpleQuant-{version}-Setup.exe")
     if not rel:
         r = s.post(f"{API}/releases", json={"tag_name": tag, "name": f"SimpleQuant {version}", "body": body,
                                             "draft": True}, timeout=30)
@@ -331,6 +337,15 @@ def upload(version: str, out: Path, token: str) -> dict:
     if not git("tag", "--list", tag):
         git("tag", "-a", tag, "-m", f"SimpleQuant {version}")
     git("push", "origin", tag)
+    print(f"\n已创建草稿并推送标签 {tag}：{rel['html_url']}")
+    return rel
+
+
+def upload(version: str, out: Path, token: str) -> dict:
+    """兜底模式（--local-build）：建草稿、推标签并上传本机打包的 Windows 资产"""
+    s = github(token)
+    tag = f"v{version}"
+    rel = create_draft_and_tag(version, token)
 
     m = json.loads((out / mf.MANIFEST).read_text(encoding="utf-8"))
     names = [m["installer"]["name"], *(p["name"] for p in m["patches"].values()), mf.MANIFEST, mf.SIGNATURE]
@@ -340,28 +355,35 @@ def upload(version: str, out: Path, token: str) -> dict:
     return rel
 
 
-# ---------- macOS / Linux：等 GitHub Actions 上传后签名 ----------
-def check_unix_manifest(m: dict, version: str, target: str, assets: dict):
+# ---------- 等 GitHub Actions 上传清单后本机签名 ----------
+def check_manifest(m: dict, version: str, target: str, assets: dict):
     """签名前检查 GitHub Actions 生成的清单：版本、格式、引用的文件都在草稿里且大小一致"""
     if m.get("app") != "SimpleQuant" or mf.parse_version(m.get("version", "")) != mf.parse_version(version):
         die(f"{mf.manifest_name(target)} 的版本是 {m.get('version')}，不是 {version}")
     if not all(mf.safe_path(r) for r in m["files"]) or \
             not all(mf.safe_link(r, t) for r, t in m.get("links", {}).items()):
         die(f"{mf.manifest_name(target)} 里有不安全的路径")
-    for a in [m["archive"], *m.get("patches", {}).values()]:
+    primary_key = "installer" if target == "windows" else "archive"
+    if primary_key not in m:
+        die(f"{mf.manifest_name(target)} 缺少 {primary_key} 字段")
+    for a in [m[primary_key], *m.get("patches", {}).values()]:
         if a["name"] not in assets or assets[a["name"]]["size"] != a["size"]:
             die(f"草稿里没有 {a['name']}，或大小与清单不一致")
 
 
-def sign_unix(version: str, token: str, out_root: Path = OUT_ROOT, wait_min: float = CI_WAIT_MIN):
+check_unix_manifest = check_manifest   # 兼容旧调用与单元测试
+
+
+def sign_targets(version: str, token: str, targets: list[str] = ALL_TARGETS,
+                 out_root: Path = OUT_ROOT, wait_min: float = CI_WAIT_MIN):
     secret = load_secret()
     s = github(token)
     tag = f"v{version}"
     out = out_root / version
     out.mkdir(parents=True, exist_ok=True)
-    pending = list(UNIX_TARGETS)
+    pending = list(targets)
     deadline = time.time() + wait_min * 60
-    print(f"\n等待 GitHub Actions 打包 macOS / Linux 版（通常 15~20 分钟，最多等 {wait_min} 分钟）…")
+    print(f"\n等待 GitHub Actions 打包 {', '.join(pending)}（通常 15~20 分钟，最多等 {wait_min} 分钟）…")
     while pending:
         rel = find_release(s, tag)
         if not rel:
@@ -372,7 +394,7 @@ def sign_unix(version: str, token: str, out_root: Path = OUT_ROOT, wait_min: flo
             if name not in assets:
                 continue
             data = download_asset(s, assets[name])
-            check_unix_manifest(json.loads(data.decode("utf-8")), version, target, assets)
+            check_manifest(json.loads(data.decode("utf-8")), version, target, assets)
             (out / name).write_bytes(data)
             (out / sig_name).write_text(mf.sign(data, secret), encoding="ascii")
             mf.load_verified(data, (out / sig_name).read_text(encoding="ascii"), cfg.PUBLIC_KEY)   # 自检
@@ -384,11 +406,15 @@ def sign_unix(version: str, token: str, out_root: Path = OUT_ROOT, wait_min: flo
                 die(f"还没等到 {', '.join(pending)}；在 GitHub 的 Actions 页面查看打包进度，完成后运行 "
                     f"release.py --sign-only。未签名的平台不会收到自动更新")
             time.sleep(30)
-    print(f"\n全部平台已就绪：{rel['html_url']}")
+    print(f"\n全部平台已签名就绪：{rel['html_url']}")
+
+
+def sign_unix(version: str, token: str, out_root: Path = OUT_ROOT, wait_min: float = CI_WAIT_MIN):
+    sign_targets(version, token, UNIX_TARGETS, out_root=out_root, wait_min=wait_min)
 
 
 # ---------- 发布草稿 ----------
-def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN):
+def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN, local_r2: bool = False):
     """按 CHANGELOG.md 重新生成说明；等该标签的 GitHub Actions 全部结束且通过、各平台清单都已签名，再公开"""
     s = github(token)
     tag = f"v{version}"
@@ -398,13 +424,14 @@ def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN):
     if not rel["draft"]:
         die(f"{tag} 已经发布过")
     names = {a["name"] for a in rel["assets"]}
-    missing = [n for n in [mf.MANIFEST, mf.SIGNATURE, *(mf.signature_name(t) for t in UNIX_TARGETS)] if n not in names]
+    missing = [n for n in [*(mf.manifest_name(t) for t in ALL_TARGETS), *(mf.signature_name(t) for t in ALL_TARGETS)]
+               if n not in names]
     if missing:
         die(f"草稿里还缺 {', '.join(missing)}；先运行 release.py --sign-only")
     body = release_notes(version, f"SimpleQuant-{version}-Setup.exe")
     sha = git("rev-list", "-n", "1", tag)
     deadline = time.time() + wait_min * 60
-    print(f"等待 {tag} 的 GitHub Actions 全部结束（整个运行约 20 分钟）…")
+    print(f"等待 {tag} 的 GitHub Actions 全部结束（三平台测试与打包约 15~20 分钟）…")
     while True:
         # 公开仓库查询运行状态不需要令牌（fine-grained 令牌未必有 Actions 权限）
         runs = requests.get(f"{API}/actions/runs", params={"head_sha": sha, "event": "push"},
@@ -421,33 +448,236 @@ def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN):
     # 修改发布草稿时必须同时传 tag_name，否则 GitHub 会把草稿的标签重置成 untagged-…
     r = s.patch(f"{API}/releases/{rel['id']}", json={"tag_name": tag, "body": body, "draft": False}, timeout=30)
     r.raise_for_status()
-    print(f"\n已发布：{r.json()['html_url']}")
+    pub = r.json()
+    print(f"\n已正式发布：{pub['html_url']}")
+    if local_r2:
+        try:
+            sync_r2(version, token)
+        except BaseException as e:  # noqa: BLE001 - GitHub 已发布，R2 同步失败只提示重试
+            print(f"\n[警告] 本机 R2 同步未完成（{e}）；GitHub Release 已公开，可稍后单独运行：\n"
+                  f"  .venv\\Scripts\\python tools\\release.py sync-r2 --version {version}")
+    else:
+        print("已自动触发 GitHub Actions（Sync Release to R2）在云端同步到 Cloudflare R2，本机无需再上传。")
+
+
+# ---------- Cloudflare R2 公开分发同步 ----------
+def _content_type(name: str) -> str:
+    low = name.lower()
+    if low.endswith(".json"):
+        return "application/json; charset=utf-8"
+    if low.endswith(".sig") or low.endswith(".txt") or low.endswith(".md"):
+        return "text/plain; charset=utf-8"
+    if low.endswith(".zip"):
+        return "application/zip"
+    if low.endswith(".tar.gz") or low.endswith(".tgz"):
+        return "application/gzip"
+    return "application/octet-stream"
+
+
+def build_r2_latest(rel: dict, base_url: str = R2_PUBLIC_BASE, r2_names: set[str] | None = None) -> dict:
+    """将 GitHub Release JSON 转为 R2 公开桶的 latest.json（与 GitHub /releases/latest 字段兼容）。
+    r2_names 不为 None 时，仅把已传到 R2 的资产改写为 dl.simplequant.org，其余（如 >300 MiB 的大包）保留原 GitHub 地址"""
+    tag = rel["tag_name"]
+    base = base_url.rstrip("/")
+    return {
+        "tag_name": tag,
+        "name": rel.get("name") or f"SimpleQuant {tag.lstrip('vV')}",
+        "body": rel.get("body") or "",
+        "html_url": rel.get("html_url") or f"{cfg.RELEASES_PAGE}/tag/{tag}",
+        "assets": [
+            {
+                "name": a["name"],
+                "size": a["size"],
+                "browser_download_url": (
+                    f"{base}/{tag}/{a['name']}"
+                    if (r2_names is None or a["name"] in r2_names)
+                    else a["browser_download_url"]
+                ),
+            }
+            for a in rel.get("assets", [])
+        ],
+    }
+
+
+def _wrangler_cmd(*args: str) -> list[str]:
+    if shutil.which("wrangler"):
+        return ["wrangler", *args]
+    npx = "npx.cmd" if os.name == "nt" else "npx"
+    return [npx, "wrangler", *args]
+
+
+def _wrangler_cwd() -> Path:
+    return WRANGLER_DIR if WRANGLER_DIR.is_dir() else ROOT
+
+
+def _r2_put(key: str, path: Path, cache_control: str, content_type: str):
+    cmd = _wrangler_cmd(
+        "r2", "object", "put", f"{R2_BUCKET}/{key}",
+        "--file", str(path),
+        "--content-type", content_type,
+        "--cache-control", cache_control,
+        "--remote",
+    )
+    r = subprocess.run(cmd, cwd=_wrangler_cwd(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        die(f"R2 上传失败（{key}）：\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+
+
+def _r2_delete(key: str):
+    cmd = _wrangler_cmd("r2", "object", "delete", f"{R2_BUCKET}/{key}", "--remote")
+    r = subprocess.run(cmd, cwd=_wrangler_cwd(), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        print(f"  （清理旧文件 {key} 失败，忽略：{r.stderr.strip()[-200:]}）")
+
+
+def _r2_has_object(base_url: str, key: str, expected_size: int) -> bool:
+    try:
+        r = requests.head(f"{base_url.rstrip('/')}/{key}", timeout=15, allow_redirects=True)
+        return r.status_code == 200 and int(r.headers.get("content-length") or -1) == expected_size
+    except (requests.RequestException, ValueError):
+        return False
+
+
+def _download_stream(s: requests.Session, url: str, dest: Path, expected_size: int):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    with s.get(url, stream=True, timeout=(30, 900)) as r:
+        r.raise_for_status()
+        with open(part, "wb") as f:
+            for chunk in r.iter_content(1024 * 1024):
+                if chunk:
+                    f.write(chunk)
+    if part.stat().st_size != expected_size:
+        part.unlink(missing_ok=True)
+        die(f"下载 {dest.name} 大小不符（期望 {expected_size}）")
+    part.replace(dest)
+
+
+def sync_r2(version: str | None = None, token: str | None = None, keep: int = R2_KEEP_VERSIONS):
+    """将已发布的 GitHub Release 资产同步到 Cloudflare R2，并更新 latest.json / 清理过旧版本"""
+    s = github(token) if token else requests.Session()
+    url = f"{API}/releases/tags/v{version}" if version else f"{API}/releases/latest"
+    r = s.get(url, timeout=30)
+    if r.status_code == 404:
+        die(f"GitHub 上没有找到已发布的版本：{url}")
+    r.raise_for_status()
+    rel = r.json()
+    if rel.get("draft"):
+        die(f"{rel['tag_name']} 仍是草稿，不公开同步到 R2")
+
+    tag = rel["tag_name"]
+    ver = tag.lstrip("vV")
+    assets = rel.get("assets", [])
+    if not assets:
+        die(f"{tag} 没有任何附件")
+
+    local_dir = OUT_ROOT / ver
+    stage_dir = local_dir / ".r2_stage"
+    print(f"\n同步 {tag}（共 {len(assets)} 个文件）到 Cloudflare R2（{R2_BUCKET}）…", flush=True)
+
+    uploaded_names: set[str] = set()
+    for i, a in enumerate(assets, 1):
+        name, size = a["name"], int(a["size"])
+        key = f"{tag}/{name}"
+        if any(s in name for s in R2_SKIP_SUBSTRINGS):
+            print(f"  [{i}/{len(assets)}] 跳过（保留 GitHub 地址）：{name}", flush=True)
+            continue
+        if size > WRANGLER_MAX_BYTES:
+            print(f"  [{i}/{len(assets)}] 跳过超大文件（>{WRANGLER_MAX_BYTES // (1024 * 1024)} MiB，latest.json 保留 GitHub 地址）："
+                  f"{name}（{size / (1024 * 1024):.1f} MiB）", flush=True)
+            continue
+        if _r2_has_object(R2_PUBLIC_BASE, key, size):
+            print(f"  [{i}/{len(assets)}] 跳过已存在：{name}（{size / 1e6:.2f} MB）", flush=True)
+            uploaded_names.add(name)
+            continue
+        local_candidates = [local_dir / name, *(local_dir / t / name for t in UNIX_TARGETS)]
+        src = next((p for p in local_candidates if p.is_file() and p.stat().st_size == size), None)
+        if src is None:
+            src = stage_dir / name
+            if not (src.is_file() and src.stat().st_size == size):
+                print(f"  [{i}/{len(assets)}] 从 GitHub 拉取 {name}（{size / 1e6:.2f} MB）…", flush=True)
+                _download_stream(s, a["browser_download_url"], src, size)
+        print(f"  [{i}/{len(assets)}] 上传 R2：{key}（{size / 1e6:.2f} MB）…", flush=True)
+        _r2_put(key, src, "public, max-age=31536000, immutable", _content_type(name))
+        uploaded_names.add(name)
+
+    # 生成并上传 latest.json
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    latest_path = stage_dir / "latest.json"
+    latest_path.write_text(json.dumps(build_r2_latest(rel, r2_names=uploaded_names), ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+    print("  上传 latest.json …", flush=True)
+    _r2_put("latest.json", latest_path, "public, max-age=60", "application/json; charset=utf-8")
+
+    # 读取并更新 versions.json，清理超出 keep 数量的旧版本资产
+    index = {"versions": {}}
+    try:
+        vr = requests.get(f"{R2_PUBLIC_BASE.rstrip('/')}/versions.json", timeout=15)
+        if vr.status_code == 200:
+            data = vr.json()
+            if isinstance(data, dict) and isinstance(data.get("versions"), dict):
+                index = data
+    except (requests.RequestException, ValueError):
+        pass
+    index["versions"][ver] = {"tag": tag, "assets": sorted(uploaded_names)}
+    ordered = sorted(index["versions"].keys(), key=mf.parse_version, reverse=True)
+    for old_v in ordered[keep:]:
+        old_info = index["versions"].pop(old_v, {})
+        old_tag = old_info.get("tag") or f"v{old_v}"
+        print(f"  清理旧版本 {old_tag}（仅保留最近 {keep} 个版本）…", flush=True)
+        for old_name in old_info.get("assets", []):
+            _r2_delete(f"{old_tag}/{old_name}")
+    versions_path = stage_dir / "versions.json"
+    versions_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    _r2_put("versions.json", versions_path, "public, max-age=60", "application/json; charset=utf-8")
+
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    print(f"R2 同步完成：{R2_PUBLIC_BASE}/latest.json", flush=True)
 
 
 # ---------- GitHub Actions 里：本平台的清单与补丁 ----------
 def ci(upload_to_release: bool):
     """
-    在 macOS / Linux 打包机上运行（先运行 tools/build_unix.sh）。生成未签名的 manifest-<平台>.json 与补丁包；
-    由标签触发时上传到该标签的发布草稿（GITHUB_TOKEN），草稿由本机的 release.py 先建好
+    在 Windows / macOS / Linux 打包机上运行（先运行 build-win 或 tools/build_unix.sh）。
+    生成未签名的 manifest*.json 与增量补丁包；由标签触发时上传到该标签的发布草稿（GITHUB_TOKEN），
+    草稿由本机的 release.py 先建好。
     """
     version, target = __version__, system.TARGET
     dist = DIST / system.SYSTEM
-    app = dist / ("SimpleQuant.app" if system.MACOS else "SimpleQuant")
-    stem = f"SimpleQuant-{version}-{target}"
-    archive = dist / f"{stem}.tar.gz"
-    if not app.is_dir() or not archive.exists():
-        die(f"没有找到 {app} 或 {archive}，先运行 tools/build_unix.sh")
     out = OUT_ROOT / version / target
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    files, links = mf.scan_tree(app)
-    files = {p.relative_to(app).as_posix(): [mf.sha256_file(p), p.stat().st_size] for p in files}
     token = os.environ.get("GITHUB_TOKEN")
-    patches = make_patches(version, app, files, previous_manifests(version, token, None, target), out, target)
-    m = {"app": "SimpleQuant", "version": version, "target": target, "files": files, "links": links,
-         "archive": asset_info(archive), "patches": patches}
-    (out / mf.manifest_name(target)).write_bytes(mf.dumps(m))
-    print(f"{target}：{len(files)} 个文件，{len(links)} 个符号链接，补丁 {len(patches)} 个 → {out}")
+
+    if system.WINDOWS:
+        app = dist / "SimpleQuant"
+        installer = dist / f"SimpleQuant-{version}-Setup.exe"
+        if not app.is_dir() or not installer.exists():
+            die(f"没有找到 {app} 或 {installer}，先运行 python tools/release.py build-win")
+        files = mf.hash_tree(app)
+        patches = make_patches(version, app, files, previous_manifests(version, token, None, target), out, target)
+        m = {"app": "SimpleQuant", "version": version, "files": files,
+             "installer": asset_info(installer), "patches": patches}
+        (out / mf.manifest_name(target)).write_bytes(mf.dumps(m))
+        print(f"{target}：{len(files)} 个文件，补丁 {len(patches)} 个 → {out}")
+        uploads = [installer, *(out / p["name"] for p in patches.values())]
+    else:
+        app = dist / ("SimpleQuant.app" if system.MACOS else "SimpleQuant")
+        stem = f"SimpleQuant-{version}-{target}"
+        archive = dist / f"{stem}.tar.gz"
+        if not app.is_dir() or not archive.exists():
+            die(f"没有找到 {app} 或 {archive}，先运行 tools/build_unix.sh")
+        files, links = mf.scan_tree(app)
+        files = {p.relative_to(app).as_posix(): [mf.sha256_file(p), p.stat().st_size] for p in files}
+        patches = make_patches(version, app, files, previous_manifests(version, token, None, target), out, target)
+        m = {"app": "SimpleQuant", "version": version, "target": target, "files": files, "links": links,
+             "archive": asset_info(archive), "patches": patches}
+        (out / mf.manifest_name(target)).write_bytes(mf.dumps(m))
+        print(f"{target}：{len(files)} 个文件，{len(links)} 个符号链接，补丁 {len(patches)} 个 → {out}")
+        uploads = [archive, *(out / p["name"] for p in patches.values())]
+        if (dmg := dist / f"{stem}.dmg").exists():
+            uploads.insert(0, dmg)
+
     if not upload_to_release:
         return
     if not token:
@@ -463,55 +693,78 @@ def ci(upload_to_release: bool):
         die(f"没有找到 {tag} 的发布草稿（应先在本机运行 release.py）")
     if not rel["draft"]:
         die(f"{tag} 已经发布，不再改动")
-    uploads = [archive, *(out / p["name"] for p in patches.values())]
-    if (dmg := dist / f"{stem}.dmg").exists():
-        uploads.insert(0, dmg)
     for path in uploads + [out / mf.manifest_name(target)]:      # 清单最后上传：本机看到它就说明文件齐了
         upload_asset(s, find_release(s, tag), path)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="SimpleQuant 发布脚本")
-    ap.add_argument("command", nargs="?", default="release", choices=["release", "keygen", "ci", "publish"])
+    ap = argparse.ArgumentParser(description="SimpleQuant 发布脚本（默认全云端三平台打包，一步到底）")
+    ap.add_argument("command", nargs="?", default="release",
+                    choices=["release", "keygen", "build-win", "ci", "publish", "sync-r2"])
     ap.add_argument("--force", action="store_true", help="keygen：覆盖已有密钥")
-    ap.add_argument("--no-upload", action="store_true", help="只打包并生成发布文件")
-    ap.add_argument("--no-build", action="store_true", help="用 dist\\release\\<版本> 里已有的文件上传")
-    ap.add_argument("--yes", action="store_true", help="上传前不再确认")
-    ap.add_argument("--sign-only", action="store_true", help="只给 GitHub Actions 上传的 macOS / Linux 清单签名")
+    ap.add_argument("--draft", action="store_true", help="签完三平台清单后停在草稿，不自动公开")
+    ap.add_argument("--local-build", action="store_true", help="兜底：在本机打包 Windows 并上传，仅 macOS / Linux 走 Actions")
+    ap.add_argument("--no-upload", action="store_true", help="只在本机打包 Windows 并生成发布文件，不打标签、不上传")
+    ap.add_argument("--no-build", action="store_true", help="配合 --local-build：用 dist\\release\\<版本> 里已有的文件上传")
+    ap.add_argument("--yes", action="store_true", help="发布前不再确认")
+    ap.add_argument("--sign-only", action="store_true", help="跳过建草稿和推标签，直接等 Actions 上传清单后签名")
     ap.add_argument("--upload", action="store_true", help="ci：上传到当前标签的发布草稿")
-    ap.add_argument("--publish", action="store_true", help="上传、签名之后接着发布（等 GitHub Actions 全部通过）")
+    ap.add_argument("--publish", action="store_true", help="兼容旧参数（现已默认一步到底公开，可用 --draft 停在草稿）")
+    ap.add_argument("--local-r2", action="store_true", help="publish 后由本机同步 R2（默认交由 GitHub Actions 云端同步）")
+    ap.add_argument("--version", default=None, help="sync-r2：指定版本号（默认同步 GitHub 最新正式版）")
     args = ap.parse_args()
     if args.command == "keygen":
         return keygen(args.force)
+    if args.command == "build-win":
+        build(__version__)
+        return
     if args.command == "ci":
         return ci(args.upload)
     if args.command == "publish":
-        return publish(__version__, load_token())
+        return publish(__version__, load_token(), local_r2=args.local_r2)
+    if args.command == "sync-r2":
+        tok = (os.environ.get("SIMPLEQUANT_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+               or (TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else None))
+        return sync_r2(args.version, tok)
+
+    auto_publish = not args.draft
     if args.sign_only:
-        sign_unix(__version__, load_token())
-        return publish(__version__, load_token()) if args.publish else None
+        sign_targets(__version__, load_token(), UNIX_TARGETS if args.local_build else ALL_TARGETS)
+        return publish(__version__, load_token(), local_r2=args.local_r2) if auto_publish else None
 
     version = __version__
     print(f"SimpleQuant {version}")
-    changelog(version)          # 没写更新内容就不必打包
-    token = None if args.no_upload else load_token()
+    changelog(version)          # 没写更新内容就不必继续
     load_secret()
-    if not args.no_upload:
-        check_git(version)
-    out = OUT_ROOT / version
-    if args.no_build:
-        if not (out / mf.MANIFEST).exists():
-            die(f"{out} 里没有发布文件，去掉 --no-build 重新生成")
-    else:
-        out = make_release(version, build(version), token)
+
     if args.no_upload:
+        make_release(version, build(version), None)
         return
-    if not args.yes and input(f"\n将打标签 v{version} 并上传到 GitHub（草稿，发布前对外不可见）。继续？[y/N] ").strip().lower() != "y":
-        die("已取消")
-    upload(version, out, token)
-    sign_unix(version, token)
-    if args.publish:
-        publish(version, token)
+
+    token = load_token()
+    check_git(version)
+
+    if args.local_build:
+        out = OUT_ROOT / version
+        if args.no_build:
+            if not (out / mf.MANIFEST).exists():
+                die(f"{out} 里没有发布文件，去掉 --no-build 重新生成")
+        else:
+            out = make_release(version, build(version), token)
+        mode_desc = "并自动公开" if auto_publish else "（草稿，发布前对外不可见）"
+        if not args.yes and input(f"\n将打标签 v{version}、上传 Windows 版并等待 Actions{mode_desc}。继续？[y/N] ").strip().lower() != "y":
+            die("已取消")
+        upload(version, out, token)
+        sign_targets(version, token, UNIX_TARGETS)
+    else:
+        mode_desc = "，测试通过并签名后自动公开（并由云端同步 R2）" if auto_publish else "，签完名后停在草稿"
+        if not args.yes and input(f"\n将创建草稿并推送标签 v{version}，由 GitHub Actions 三平台并行测试与打包{mode_desc}。继续？[y/N] ").strip().lower() != "y":
+            die("已取消")
+        create_draft_and_tag(version, token)
+        sign_targets(version, token, ALL_TARGETS)
+
+    if auto_publish:
+        publish(version, token, local_r2=args.local_r2)
     else:
         print("检查草稿无误后运行 release.py publish（也可在网页上点 Publish release）。")
 

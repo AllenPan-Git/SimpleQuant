@@ -83,7 +83,7 @@ SHOTS = {
     "selection": ("/selection", [{"zh": "开始回测", "en": "Run backtest"}],
                   {"zh": ("回测结果", "每期选股", 32, -16), "en": ("Results", "Picks per period", 32, -16)}),
     "allocation": ("/allocation", [],
-                   {"zh": ("参考配置", "权重与贡献", 32, -16), "en": ("Reference allocation", "Weights and contributions", 32, -16)}),
+                   {"zh": ("规则试算结果", "权重与贡献", 32, -16), "en": ("Rule-based allocation", "Weights and contributions", 32, -16)}),
     # 组合模拟账户：单独启动一次服务（readme_server.py 加 pf），模拟盘页打开按参考配置开设的组合账户
     "paper-portfolio": ("/paper", [{"zh": "持仓", "en": "Positions"}],
                         {"zh": (None, "每日自动运行", 0, -24), "en": (None, "Run automatically every day", 0, -24)}),

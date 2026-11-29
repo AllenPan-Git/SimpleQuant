@@ -236,3 +236,37 @@ def test_process_rights():
     df = process_rights(raw)
     assert df["code"].tolist() == ["sh.600030", "sz.001555"]
     assert process_rights(pd.DataFrame()).empty
+
+
+def test_plan_dividends_skips_when_adj_factor_unchanged(tmp_path):
+    """复权因子未变时在兜底周期内跳过分红查询；复权因子跳变或满兜底周期时立刻重查"""
+    import datetime as dt
+    import json
+    st = StockStore(tmp_path, login=lambda: None)
+    empty = process_dividends(pd.DataFrame())
+    st.update_dividends(["sh.600001"], 2023, workers=1, fetch=lambda code, years: (code, empty, ""))
+
+    def write_daily(dates, factors):
+        pd.DataFrame({"adj_factor": factors}, index=pd.to_datetime(dates)).to_parquet(tmp_path / "daily" / "sh.600001.parquet")
+
+    def plan(last, today):
+        (tmp_path / "div_manifest.json").write_text(json.dumps({"sh.600001": last}), encoding="utf-8")
+        return st.plan_dividends(["sh.600001"], 2023, today=today)
+
+    # 1. 复权因子未变且未满 30 天 → 跳过
+    write_daily(["2026-11-02", "2026-11-03", "2026-11-04"], [1.2, 1.2, 1.2])
+    assert plan("2026-11-03", dt.date(2026, 11, 4)) == {}
+    assert plan("2026-11-03", dt.date(2026, 11, 20)) == {}
+
+    # 2. 满 30 天兜底 → 重查
+    assert plan("2026-10-05", dt.date(2026, 11, 4)) == {"sh.600001": ([2026],)}
+
+    # 3. 上次检查之后发生除权（复权因子跳变）→ 立刻重查
+    write_daily(["2026-11-02", "2026-11-03", "2026-11-04"], [1.2, 1.2, 1.25])
+    assert plan("2026-11-03", dt.date(2026, 11, 4)) == {"sh.600001": ([2026],)}
+
+    # 4. 除权就在上次检查当天：次日确认一次，确认推进到次日后再过一天就跳过
+    write_daily(["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"], [1.2, 1.25, 1.25, 1.25])
+    assert plan("2026-11-03", dt.date(2026, 11, 4)) == {"sh.600001": ([2026],)}
+    assert plan("2026-11-04", dt.date(2026, 11, 5)) == {}
+

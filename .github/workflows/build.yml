@@ -1,12 +1,11 @@
-# 三平台测试；macOS / Linux 版打包、冒烟测试（PyInstaller 不能交叉编译，只能在各自的系统上打包）
+# 三平台测试与打包（Windows / macOS / Linux；PyInstaller 不能交叉编译，只能在各自的系统上打包）
 #
 # 触发：
-#   - 推送 v* 标签（tools/release.py 发版时）：打包后把 dmg / tar.gz、补丁包、未签名的清单上传到该标签的发布草稿，
-#     本机的 release.py 再给清单签名（私钥不进 GitHub）
+#   - 推送 v* 标签（tools/release.py 发版时）：三平台并行测试 + 打包，把 Setup.exe / dmg / tar.gz、
+#     增量补丁包、未签名的清单上传到该标签的发布草稿，本机的 release.py 再给清单签名（私钥不进 GitHub）
 #   - 推送 ci/** 分支、或在 Actions 页面手动运行：只测试和打包，产物在本次运行的 Artifacts 里下载
-# Windows 版仍在发布者本机打包（build.bat / tools/release.py）。
 
-name: Build macOS / Linux
+name: Build & Test
 
 on:
   push:
@@ -20,7 +19,7 @@ permissions:
 env:
   PYTHON_VERSION: "3.14"
   # 失败时把日志最后 80 行写成一条 error 注释：公开仓库的完整日志要登录才能下载，注释不用
-  SHOW_TAIL: 'echo "::error title=log tail::$(tail -80 step.log | sed -e "s/%/%25/g" | awk 1 ORS="%0A")"' 
+  SHOW_TAIL: 'echo "::error title=log tail::$(tail -80 step.log | sed -e "s/%/%25/g" | awk 1 ORS="%0A")"'
   LINUX_APT: >-
     xvfb imagemagick fonts-noto-cjk libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0
     libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libegl1 libnss3
@@ -54,11 +53,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: windows-latest        # Windows 64 位（Setup.exe + manifest.json）
+            target: windows
           - os: macos-15              # Apple 芯片（2026-11 起 GitHub 不再提供 macos-14；Intel Mac 最后支持的版本是 0.2.5）
             target: macos-arm64
           - os: ubuntu-22.04          # glibc 2.35：较老的系统也能运行
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -74,7 +80,11 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then python -m pip install "pywebview[qt]" -c constraints.txt; fi
       - name: Check target
         run: test "$(python -c 'from simplequant.system import TARGET; print(TARGET)')" = "${{ matrix.target }}"
-      - name: Build
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/release.py build-win > step.log 2>&1 || { tail -80 step.log; eval "$SHOW_TAIL"; exit 1; }
+      - name: Build (macOS / Linux)
+        if: runner.os != 'Windows'
         run: PYTHON=python sh tools/build_unix.sh > step.log 2>&1 || { tail -80 step.log; eval "$SHOW_TAIL"; exit 1; }
       - name: Gatekeeper (macOS)
         # 模拟从网上下载（加隔离标记）：记录 Gatekeeper 的判定（未公证，应为 rejected），再验证 README 里的放行命令能去掉标记
@@ -87,6 +97,9 @@ jobs:
           if xattr -p com.apple.quarantine "$APP" 2>/dev/null; then echo "::error::quarantine still set"; exit 1; fi
           echo "after xattr -dr: quarantine removed" | tee -a gatekeeper-${{ matrix.target }}.txt
           echo "::notice title=Gatekeeper::$(awk 1 ORS='%0A' gatekeeper-${{ matrix.target }}.txt)"
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/smoke_test.py dist/windows/SimpleQuant/SimpleQuant.exe > step.log 2>&1 || { tail -80 step.log; eval "$SHOW_TAIL"; exit 1; }
       - name: Smoke test (macOS)
         if: runner.os == 'macOS'
         run: python tools/smoke_test.py dist/macos/SimpleQuant.app/Contents/MacOS/SimpleQuant --screenshot screenshot-${{ matrix.target }}.png --ui tools/ui_walkthrough.py --ui-out ui-${{ matrix.target }} > step.log 2>&1 || { tail -80 step.log; eval "$SHOW_TAIL"; exit 1; }; grep "^::notice" step.log || true
@@ -102,9 +115,10 @@ jobs:
         with:
           name: SimpleQuant-${{ matrix.target }}
           path: |
+            dist/windows/*-Setup.exe
             dist/*/*.dmg
             dist/*/*.tar.gz
-            dist/release/*/*/manifest-*.json
+            dist/release/*/*/manifest*.json
             screenshot-*.png
             gatekeeper-*.txt
             ui-*/

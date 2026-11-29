@@ -5,6 +5,22 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.9.0（2026-11-29）
+
+### 更新内容
+- 新增：自动更新优先通过 Cloudflare R2 节点（`dl.simplequant.org`）下载更新清单与增量补丁，连接失败时自动回退至 GitHub Releases；官网与 README 同步提供直连高速下载入口
+- 新增：工具页「持仓诊断」与「个股概览」支持本地行情库中的场内基金（ETF）日线，支持纯 ETF 或股基混合持仓的相关性与风险诊断
+- 改进：重构「资产配置」页，移除风险测评问卷，改为直接设定风险档位（C1~C5）与最大回撤上限（%）进行规则权重试算与历史回测，并明确标注内置品种为历史回测示例标的
+- 改进：全站左侧栏底部与各页面页脚新增统一的「仅供量化研究与历史回测，不构成投资建议」免责提示
+- 改进：云端托管弹窗与数据包下载页输入含 AI 额度的组合卡码后自动记住托管凭证（纯数据包卡不覆盖自带体验额度），并修复弹窗跳转设置页与数据页的衔接
+
+### Changes
+- Added: auto-updates now prefer the Cloudflare R2 mirror (`dl.simplequant.org`) for manifests and incremental patches with automatic fallback to GitHub Releases; README and site now link to direct high-speed downloads
+- Added: Tools ("Holdings checkup" and "Stock overview") now recognize local on-exchange fund / ETF daily datasets, supporting correlation and risk diagnostics for ETF-only or mixed portfolios
+- Improved: redesigned the Asset Allocation page by removing the risk questionnaire in favor of direct risk-tier (C1–C5) and max-drawdown constraint controls for rule-based weight backtesting, clearly labeling built-in symbols as historical examples
+- Improved: added a consistent research-only / non-investment-advice disclaimer in the sidebar and page footer across all pages
+- Improved: entering a bundle voucher code with AI quota in the Cloud Hosted Services dialog or data-pack download automatically saves the hosted AI credential without overriding trial access for data-only vouchers, and fixed dialog navigation to Settings and Data Center
+
 ## 3.8.0（2026-11-27）
 
 ### 更新内容

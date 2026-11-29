@@ -2877,16 +2877,16 @@ async def test_allocation_flow(user: User, lib_dir):
     A.save_config(cfg)
 
     await user.open("/allocation")
-    await user.should_see("风险测评")
-    user.find(marker="al_submit").click()
-    await user.should_see("尚有 10 题未作答")                    # 未答完不能提交
-    for q in A.QUESTIONS:
-        user.find(marker=f"al_q:{q['key']}").elements.pop().set_value(2)
-    user.find(marker="al_submit").click()
+    await user.should_see("风险约束")
+    await user.should_see(marker="al_profile")
+    # 切换风险档位会自动联动默认回撤上限并保存
+    user.find(marker="al_level").elements.pop().set_value(4)
     await settle()
-    prof = A.load_profile()
-    assert prof is not None and prof.level == A.evaluate({q["key"]: 2 for q in A.QUESTIONS}).level
-    await user.should_see("风险承受能力：")
+    cfg = A.load_config()
+    assert cfg["level"] == 4 and cfg["max_dd"] == A.DEFAULT_MAX_DD[4]
+    user.find(marker="al_max_dd").elements.pop().set_value(18)
+    await settle()
+    assert A.load_config()["max_dd"] == 0.18
 
     await user.should_not_see(marker="al_download")            # 选用的候选数据都在本地
     user.find(marker="al_run").click()
@@ -2894,8 +2894,9 @@ async def test_allocation_flow(user: User, lib_dir):
     assert await _wait(lambda: AL.get("result"))
     r = AL["result"]
     assert set(r["R"].columns) == {"cash", "hold_511010", "hold_510300"} and not r["errors"]
+    assert r["level"] == 4 and r["max_dd"] == 0.18
     assert np.isclose(sum(r["weights"].values()), 1)
-    await user.should_see("参考配置")
+    await user.should_see("规则试算结果")
     await user.should_see("可信度检查")
     await user.should_see("权重与贡献")
 
@@ -2921,7 +2922,6 @@ async def test_allocation_to_portfolio_paper_account(user: User, lib_dir, paper_
     cfg = A.load_config()
     cfg["enabled"] = ["cash", "hold_511010", "hold_510300"]
     A.save_config(cfg)
-    A.save_profile(A.preset_profile(3))
     idx = library.load("x_510300").index
     cal = idx.append(pd.bdate_range(idx[-1] + pd.Timedelta(days=1), periods=60))
 
@@ -2977,7 +2977,6 @@ async def test_allocation_to_portfolio_paper_account(user: User, lib_dir, paper_
 async def test_allocation_add_candidate_and_missing_data(user: User, lib_dir):
     from simplequant import allocation as A
     _save_prices("510300", n=300)
-    A.save_profile(A.preset_profile(3))
     await user.open("/allocation")
     await user.should_see("下载缺少的行情")                      # 默认候选中有本地没有的 ETF
     user.find(marker="al_add").elements.pop().set_value(True)
@@ -3530,6 +3529,42 @@ async def test_tools_stock_overview_tab(user: User):
     await user.should_see("估值")
 
 
+async def test_tools_use_local_etf_without_stock_pool(user: User, lib_dir, tmp_path, monkeypatch):
+    from simplequant.i18n import tr
+    from simplequant.stocks import StockStore, diagnosis as D, universe as U
+
+    bars = make_prices(n=250).assign(raw_close=2.5)
+    library.save(bars, library.DatasetMeta("fund", "510300 沪深300ETF", "510300", "akshare", "1d", "hfq"))
+    monkeypatch.setattr(StockStore, "load_basics", lambda self: None)
+    monkeypatch.setattr(U, "ready", lambda *_: False)
+    monkeypatch.setattr(D, "HOLDINGS_FILE", tmp_path / "holdings.json")
+
+    SP = await _open_tools(user, "ov")
+    user.find(marker="ov_query").type("沪深300ETF")
+    user.find(marker="ov_show").click()
+    assert await _wait(lambda: _shown(user, "ov_fund_chart"))
+    assert SP["ov_code"] == "sh.510300"
+    await user.should_see("2.500")
+
+    SP = await _open_tools(user, "hd")
+    user.find(marker="hd_paste").click()
+    await settle()
+    user.find(marker="hd_paste_text").type("510300 沪深300ETF 400")
+    user.find(marker="hd_paste_replace").click()
+    await settle()
+    user.find(marker="hd_run").click()
+    assert await _wait(lambda: _shown(user, "hd_table"))
+    assert SP["hd"]["result"].holdings.iloc[0]["value"] == 1000
+    assert SP["hd"]["result_pool"] is None
+    table = user.find(marker="hd_table").elements.pop()
+    row = table.rows[0]
+    assert row[tr("hd.col_price", "zh")] == "2.500"
+    user.find(marker="hd_table").trigger("rowClick", [{}, row, 0])
+    assert await _wait(lambda: _shown(user, "ov_dialog"))
+    with user.scope(marker="ov_dialog"):
+        assert await _wait(lambda: _shown(user, "ov_fund_chart"))
+
+
 @needs_stocks
 async def test_selection_picks_dialog_and_overview(user: User):
     """选股结果「每期选股」点某一期 → 入选股票的因子值；再点某只股票 → 个股概览"""
@@ -3705,7 +3740,6 @@ async def test_allocation_download_after_leaving_page(user: User, lib_dir, monke
     import threading
     from nicegui import app
     from simplequant import allocation as A
-    A.save_profile(A.preset_profile(3))
     gate, done, errors = threading.Event(), [], []
 
     def fake_dl(sym, end, name=""):
@@ -3896,6 +3930,7 @@ async def test_cloud_dialog_go_settings(user: User, lib_dir):
     await user.should_see(marker="cloud_dialog")
     user.find(marker="cloud_go_settings").click()
     await user.should_see(marker="llm_preset")
+    await user.should_not_see(marker="cloud_dialog")
 
 
 async def test_spa_navigation_keeps_client_and_syncs_sidebar(user: User):
@@ -3935,15 +3970,13 @@ async def test_data_and_allocation_lazy_render_on_switch(user: User, lib_dir, mo
     user.find(marker="data_lib_preview").elements.pop().set_value(True)
     assert await _wait(lambda: loads == ["x_510300"])         # 展开预览折叠区后才后台读取行情绘图
 
-    # 资产配置页：已有测评结果时问卷折叠区与添加候选折叠区默认不挂载内部表单控件，展开时按需挂载
-    A.save_profile(A.preset_profile(3))
+    # 资产配置页：添加候选折叠区默认不挂载内部表单控件，展开时按需挂载
     await user.open("/allocation")
     await user.should_see(marker="al_profile")
-    await user.should_not_see(marker="al_submit")
     await user.should_not_see(marker="al_add_kind")
-    user.find(marker="al_quiz").elements.pop().set_value(True)
+    user.find(marker="al_add").elements.pop().set_value(True)
     await settle()
-    await user.should_see(marker="al_submit")
+    await user.should_see(marker="al_add_kind")
 
 
 async def test_data_empty_guide_and_cloud_dialog(user: User, monkeypatch, tmp_path):
@@ -4027,3 +4060,24 @@ async def test_home_market_temp_displays_and_refreshes(user: User, lib_dir, monk
 
     user.find(marker="home_temp_refresh").click()
     assert await _wait(lambda: refreshed["val"] == 1 and refreshed["rates"] == 1, n=200)
+
+
+async def test_cloud_dialog_go_pack_after_close(user: User, lib_dir):
+    """云端托管弹窗点「去下载数据包」：dlg.close() 销毁弹窗后仍能正常跳转到 /data，不报 RuntimeError"""
+    await user.open("/")
+    user.find(marker="nav_cloud").click()
+    await user.should_see(marker="cloud_dialog")
+    user.find(marker="cloud_voucher_input").type("sq-test-code")
+    user.find(marker="cloud_go_pack_stocks").click()
+    await settle()
+    assert state.STATE.get("data_tab") == "stocks"
+    assert state.STATE.get("open_pack") is None        # 已跳转到 /data 并消费掉 open_pack
+    await user.should_not_see(marker="cloud_dialog")
+    await user.should_see(marker="cloud_pack_btn_stocks")
+
+
+def test_navigate_without_slot_context_is_noop():
+    """无 NiceGUI slot 上下文时调用 navigate() 应安全忽略，不抛 RuntimeError"""
+    from gui.layout import navigate
+    navigate("/data", refresh_same=True)
+

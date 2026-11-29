@@ -38,6 +38,42 @@ def invalidate_quota() -> None:
     _QUOTA_CACHE.clear()
 
 
+def remember_voucher_if_ai(code: str, quota: dict | None) -> bool:
+    """下载数据包等场景拿到有效额度码后，若其包含 AI 托管额度则自动记住，避免 bundle 买家漏激活托管 AI。
+
+    纯数据包卡（ai_total == 0）不覆盖托管 AI 凭证，以免挡住设备自带的 5 次免费体验；
+    若用户已主动切换为自有 API Key，只记入 preset_keys['hosted'] 而不改当前 preset。
+    返回是否更新了当前生效的托管 AI 凭证。
+    """
+    key = (code or "").strip()
+    if not key or not isinstance(quota, dict):
+        return False
+    if quota.get("mode") != "voucher":
+        return False
+    set_cached_quota(LLMConfig.from_preset("hosted", api_key=key), quota)
+    if int(quota.get("ai_total", 0)) <= 0:
+        return False
+
+    cur = llm.load_config()
+    if cur is None:
+        llm.save_config(LLMConfig.from_preset("hosted", api_key=key, preset_keys={"hosted": key}))
+        return True
+    keys = dict(cur.preset_keys or {})
+    if cur.preset == "hosted":
+        if (cur.api_key or "").strip() == key and keys.get("hosted") == key:
+            return False
+        keys["hosted"] = key
+        cur.api_key = key
+        cur.preset_keys = keys
+        llm.save_config(cur)
+        return True
+    if keys.get("hosted") != key:
+        keys["hosted"] = key
+        cur.preset_keys = keys
+        llm.save_config(cur)
+    return False
+
+
 def format_quota(q: dict) -> str:
     """与设置页口径一致的余量文案"""
     if q.get("mode") == "voucher":
@@ -118,12 +154,17 @@ def open_cloud_dialog(on_saved=None):
                 ui.notify(msg, type="warning")
                 code_in.run_method("focus")
                 return
+            cached = cached_quota(LLMConfig.from_preset("hosted", api_key=key))
+            if cached is not None:
+                remember_voucher_if_ai(key, cached)
             from gui import state
             from gui.layout import navigate
             state.STATE["data_tab"] = tab
             state.STATE["open_pack"] = True
+            state.STATE["pack_code"] = key
+            client = ui.context.client
             dlg.close()
-            navigate("/data", refresh_same=True)
+            navigate("/data", refresh_same=True, client=client)
 
         async def _refresh_quota(key: str):
             status.text = t("set.quota_checking")
@@ -178,9 +219,15 @@ def open_cloud_dialog(on_saved=None):
             ui.button(t("cloud.get_voucher"), icon="open_in_new") \
                 .props(f'outline no-caps href="{CLOUD_DOC_URL}" target="_blank"').mark("cloud_get_voucher")
 
+        def _go_settings():
+            from gui.layout import navigate
+            client = ui.context.client
+            dlg.close()
+            navigate("/settings", refresh_same=True, client=client)
+
         with ui.row().classes("w-full items-center justify-between pt-3 mt-4") \
                 .style("border-top: 1px solid var(--sq-border2)"):
-            ui.button(t("cloud.go_settings"), on_click=lambda: ui.navigate.to("/settings"), color=None) \
+            ui.button(t("cloud.go_settings"), on_click=_go_settings, color=None) \
                 .props("flat dense no-caps").classes("text-xs px-1").style("color: var(--sq-muted)") \
                 .mark("cloud_go_settings")
             ui.button(t("cloud.close"), on_click=dlg.close, color=None) \

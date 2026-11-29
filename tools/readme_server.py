@@ -84,20 +84,19 @@ for end in ("2026-03-31", "2026-06-30", "2026-09-30"):        # 分几次推进�
     run_account(acc, cal, prices={"510300": history_df.loc[:end]})
 
 
-# ---- 资产配置：平衡型（可承受回撤 10%），默认候选 ----
+# ---- 资产配置：平衡型（最大回撤上限 10%），默认候选 ----
 from simplequant import allocation  # noqa: E402
 allocation.ROOT = TMP / "allocation"
-answers = {q["key"]: min(2, len(q["options"]) - 1) for q in allocation.QUESTIONS}
-answers["loss"] = 1
-prof = allocation.evaluate(answers)
-allocation.save_profile(prof)
 al_cfg = allocation.load_config()
+al_cfg["level"], al_cfg["max_dd"] = 3, 0.10
+allocation.save_config(al_cfg)
 al_sleeves = [s for s in allocation.all_sleeves(al_cfg) if s["id"] in al_cfg["enabled"]]
 al_R, al_err = allocation.load_returns(al_sleeves)
 al_used = [s for s in al_sleeves if s["id"] in al_R.columns]
-al_sug = allocation.suggest(prof.level, prof.max_dd, al_used, al_R, al_cfg["rebalance"])
-state.STATE["al"] = {"answers": dict(answers), "result": dict(
-    R=al_R, sleeves=al_used, errors=al_err, profile=prof, rebalance=al_cfg["rebalance"], suggestion=al_sug,
+al_sug = allocation.suggest(al_cfg["level"], al_cfg["max_dd"], al_used, al_R, al_cfg["rebalance"])
+state.STATE["al"] = {"result": dict(
+    R=al_R, sleeves=al_used, errors=al_err, level=al_cfg["level"], max_dd=al_cfg["max_dd"],
+    rebalance=al_cfg["rebalance"], suggestion=al_sug,
     weights=dict(al_sug["weights"]), res=al_sug["result"], shifted=al_sug["shifted"], manual=False)}
 
 # ---- 组合模拟账户：按参考配置，行情取本机数据库（代替下载） ----

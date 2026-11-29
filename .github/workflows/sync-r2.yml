@@ -1,0 +1,50 @@
+# 公开 Release 后，由 GitHub Actions 直接把安装包和增量补丁同步到 Cloudflare R2（不消耗发布者本机流量）
+#
+# 需要在 GitHub 仓库 Settings → Secrets and variables → Actions 中配置：
+#   - CLOUDFLARE_ACCOUNT_ID
+#   - CLOUDFLARE_API_TOKEN（只需 simplequant-releases 桶的 R2 Object Read & Write 权限）
+
+name: Sync Release to R2
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（如 3.8.0；留空则同步最新正式版）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install Python deps
+        run: python -m pip install --no-cache-dir requests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install wrangler
+        run: npm install -g wrangler
+      - name: Sync to Cloudflare R2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VER="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          if [ -n "$VER" ]; then
+            python tools/release.py sync-r2 --version "$VER"
+          else
+            python tools/release.py sync-r2
+          fi

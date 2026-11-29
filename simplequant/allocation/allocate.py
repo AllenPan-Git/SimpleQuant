@@ -10,8 +10,26 @@
 import numpy as np
 import pandas as pd
 
+from ..i18n import L
 from . import portfolio as pf
 from .sleeves import risk_stats
+
+DEFAULT_LEVEL = 3
+LEVELS = {
+    1: L("保守型", "Conservative"),
+    2: L("稳健型", "Moderately conservative"),
+    3: L("平衡型", "Balanced"),
+    4: L("成长型", "Growth"),
+    5: L("进取型", "Aggressive"),
+}
+LEVEL_DESC = {
+    1: L("以低波动与本金保全为主，默认不配置权益类资产。", "Focused on capital preservation and low volatility, with no default equity allocation."),
+    2: L("以固收与现金为主，配置少量权益与其他资产。", "Weighted toward fixed income and cash, with modest equity and alternative exposure."),
+    3: L("固收与权益相对均衡，兼顾波动控制与长期收益。", "Balanced between fixed income and equities to moderate volatility."),
+    4: L("以权益类资产为主，搭配债券与其他资产分散波动。", "Tilted toward equities, paired with bonds and alternatives for diversification."),
+    5: L("高权益比例，承受较高波动与较大回撤。", "High equity weight, accepting higher volatility and deeper drawdowns."),
+}
+DEFAULT_MAX_DD = {1: 0.03, 2: 0.10, 3: 0.20, 4: 0.35, 5: 0.50}
 
 CLASS_WEIGHTS = {
     1: {"cash": 0.40, "bond": 0.60, "equity": 0.00, "alt": 0.00},

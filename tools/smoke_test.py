@@ -54,6 +54,19 @@ def screenshot(path: Path):
     print(f"截图：{path}" if path.exists() else "截图失败")
 
 
+def _kill_tree(proc: subprocess.Popen, force: bool = False):
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        if force:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        else:
+            proc.terminate()
+    else:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("exe")
@@ -67,8 +80,8 @@ def main():
     env = {**os.environ, "SIMPLEQUANT_DATA": str(data)}
     port = free_port()
     log = open(data / "stdout.log", "w", encoding="utf-8")
-    proc = subprocess.Popen([args.exe, "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT,
-                            start_new_session=True)
+    kw = {} if sys.platform == "win32" else {"start_new_session": True}
+    proc = subprocess.Popen([args.exe, "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
     try:
         html = wait_http(f"http://127.0.0.1:{port}/", proc, args.timeout)
         assert "SimpleQuant" in html, "首页内容不对"
@@ -81,11 +94,11 @@ def main():
         print("窗口运行 15 秒正常")
     finally:
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGTERM)
+            _kill_tree(proc, force=False)
             try:
                 proc.wait(20)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+                _kill_tree(proc, force=True)
         log.close()
         app_log = data / "logs" / "app.log"
         for f in (data / "stdout.log", app_log):
@@ -108,11 +121,12 @@ def ui_walkthrough(exe: str, script: Path, out: Path, timeout: float = 1200):
            "SIMPLEQUANT_UI_OUT": str(out.resolve())}
     print(f"界面自动测试：{script} → {out}")
     with open(out / "stdout.log", "w", encoding="utf-8") as log:
-        proc = subprocess.Popen([exe], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        kw = {} if sys.platform == "win32" else {"start_new_session": True}
+        proc = subprocess.Popen([exe], env=env, stdout=log, stderr=subprocess.STDOUT, **kw)
         try:
             proc.wait(timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            _kill_tree(proc, force=True)
             print(f"{timeout} 秒内没有走完")
     app_log = data / "logs" / "app.log"
     if app_log.exists():

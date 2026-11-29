@@ -88,8 +88,11 @@ def page():
                 def _go_cloud_pack():
                     from gui import state
                     from gui.layout import navigate
-                    if not (F["api_key"] or "").strip():
+                    code = (F["api_key"] or "").strip()
+                    if not code:
                         ui.notify(t("cloud.pack_need_code"), type="warning")
+                    else:
+                        state.STATE["pack_code"] = code
                     state.STATE["data_tab"] = "stocks"
                     state.STATE["open_pack"] = True
                     navigate("/data", refresh_same=True)

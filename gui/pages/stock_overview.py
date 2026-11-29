@@ -1,16 +1,17 @@
-"""「个股概览」：工具页的标签页里按代码 / 名称查看，或在选股结果里点开入选股票（核心见 simplequant/stocks/overview.py）"""
+"""证券概览：在工具页查询本地股票和 ETF，或从选股结果打开个股概览。"""
 
 import numpy as np
 import pandas as pd
 from nicegui import background_tasks, run, ui
 
+from simplequant.data import local_funds
 from simplequant.stocks import StockStore, today
 from simplequant.stocks import overview as O
 from simplequant.stocks.selection import pick_details
 from gui.common import t, p, lang
 from gui.components import metric_tile
 from gui.widgets import df_table, fmt_table, plot, notice
-from ui.charts import valuation_chart
+from ui.charts import preview_chart, valuation_chart
 
 DENSE = "outlined dense"
 
@@ -46,7 +47,8 @@ def overview_tab(SP):
             basics = StockStore().load_basics()
         except (OSError, ValueError):
             basics = None
-        hits = O.find_stocks(basics, SP["ov_query"])
+        funds = local_funds.datasets()
+        hits = O.find_stocks(local_funds.securities(basics, funds), SP["ov_query"])
         if hits.empty:
             box.clear()
             with box:
@@ -56,50 +58,85 @@ def overview_tab(SP):
             with choices:
                 ui.label(t("ov.choose")).classes("sq-muted text-sm")
                 for r in hits.itertuples():
-                    ui.button(f"{r.name}({code6(r.code)})", on_click=lambda c=r.code: open_code(c)) \
+                    ui.button(f"{r.name}({code6(r.code)})", on_click=lambda c=r.code: open_code(c, c in funds)) \
                         .props("flat dense no-caps")
             return
-        open_code(hits.iloc[0]["code"])
+        code = hits.iloc[0]["code"]
+        open_code(code, code in funds)
 
-    def open_code(code):
+    def open_code(code, fund):
         SP["ov_code"] = code
-        render_into(box, code, SP)
+        SP["ov_fund"] = fund
+        render_into(box, code, SP, fund=fund)
 
     q.on("keydown.enter", search)
     btn.on_click(search)
     if SP.get("ov_code"):
-        render_into(box, SP["ov_code"], SP)
+        render_into(box, SP["ov_code"], SP, fund=SP.get("ov_fund", False))
     else:
         with box:
             ui.label(t("ov.empty")).classes("sq-muted text-sm")
 
 
-def overview_dialog(code: str, SP):
-    """选股结果里点开某只股票"""
+def overview_dialog(code: str, SP, *, fund=False):
+    """从选股结果或持仓明细打开证券概览。"""
     with ui.dialog() as dlg, ui.card().classes("w-[1000px] max-w-full gap-3").mark("ov_dialog"):
         with ui.row().classes("w-full justify-end"):
             ui.button(icon="close", on_click=dlg.close).props("flat round dense")
         box = ui.column().classes("w-full gap-4")
-    render_into(box, code, SP)
+    render_into(box, code, SP, fund=fund)
     dlg.open()
 
 
-def render_into(box, code: str, SP):
+def render_into(box, code: str, SP, *, fund=False):
     """后台读数据，读完画到 box 里"""
     box.clear()
     with box:
-        with ui.row().classes("items-center gap-2"):
+        with ui.row().classes("items-center gap-2") as wait:
             ui.spinner(size="sm")
             ui.label(t("ov.loading")).classes("sq-muted")
 
     async def load():
+        if fund:
+            await _render_fund(box, wait, code)
+            return
         ov = await run.io_bound(O.build, StockStore(), code)
-        if box.is_deleted:                  # 载入途中离开了页面
+        if box.is_deleted or wait.is_deleted:
             return
         box.clear()
         with box:
             _render(ov, SP, lambda: render_into(box, code, SP))
     background_tasks.create(load(), name="stock overview")
+
+
+async def _render_fund(box, wait, code):
+    def work():
+        return local_funds.load(local_funds.datasets().get(code, []))
+
+    try:
+        meta, bars = await run.io_bound(work)
+    except (OSError, ValueError, KeyError):
+        meta = None
+    if box.is_deleted or wait.is_deleted:
+        return
+    box.clear()
+    with box:
+        if meta is None:
+            notice(t("ov.fund_missing", code=code6(code)), "info")
+            return
+        title = f"{local_funds.name(meta)} ({code6(code)})"
+        with ui.element("div").classes("sq-sec"):
+            ui.label(title).classes("sq-h2").mark("ov_title")
+        with ui.grid().classes("w-full gap-3 grid-cols-2 md:grid-cols-4"):
+            metric_tile(t("ov.fund_start"), str(bars.index[0].date()))
+            metric_tile(t("ov.last"), str(bars.index[-1].date()))
+            metric_tile(t("ov.fund_close"), _num(bars["raw_close"].iloc[-1], "{:.3f}") or "—")
+        if pd.isna(bars["raw_close"].iloc[-1]):
+            ui.label(t("ov.fund_no_raw")).classes("sq-caption")
+        ui.label(t("ov.fund_chart", adjust=t(f"ov.fund_adjust_{meta.adjust or 'none'}")
+                   if meta.adjust in ("", "hfq", "qfq") else meta.adjust)).classes("sq-caption")
+        with ui.card().classes("w-full p-2").mark("ov_fund_chart"):
+            plot(preview_chart(bars.tail(244), title, lang()))
 
 
 # ================= 内容 =================

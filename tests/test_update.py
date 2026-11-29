@@ -564,11 +564,18 @@ def test_release_patches_and_unix_manifest_checks(tmp_path):
         with pytest.raises(SystemExit):
             release.check_unix_manifest(bad_m, "1.1.0", "linux-x86_64", bad_assets)
 
+    # Windows 清单校验（用 installer 字段而非 archive）
+    win_inst = {"name": "SimpleQuant-1.1.0-Setup.exe", "size": 20, "sha256": "00"}
+    win_m = {"app": "SimpleQuant", "version": "1.1.0", "files": files, "installer": win_inst, "patches": {}}
+    release.check_manifest(win_m, "1.1.0", "windows", {win_inst["name"]: {"size": 20}})
+    with pytest.raises(SystemExit):
+        release.check_manifest(win_m, "1.1.0", "windows", {win_inst["name"]: {"size": 21}})
+
 
 def test_release_targets_match_workflow(monkeypatch):
     release = _release()
     wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-    for t in release.UNIX_TARGETS:
+    for t in release.ALL_TARGETS:
         assert f"target: {t}" in wf
     monkeypatch.setattr(release, "changelog", lambda v: ("- 中文条目", "- English item"))
     notes = release.release_notes("1.2.3", "SimpleQuant-1.2.3-Setup.exe")
@@ -618,3 +625,49 @@ def test_strip_download_section():
     out = strip_download(body)
     assert "安装包" not in out and "links" not in out
     assert out.startswith("## 更新内容") and "- 修复 A" in out and "- Fixed A" in out
+
+
+def test_source_fallback_when_primary_fails(server, installed, tmp_path):
+    """首选源（如 R2）不可达或清单缺失时，自动回退到下一个源（如 GitHub）"""
+    _publish(server, tmp_path)
+    # 1) 首选源连接失败 → 回退到第二个源
+    u = _updater(server, installed, tmp_path, sources=["http://127.0.0.1:9/latest.json", f"{server.url}/latest"])
+    u.check()
+    assert u.status.state == "ready" and u.status.version == "1.1.0"
+
+    # 2) 首选源 latest.json 可达但 manifest 404 → 回退到第二个源
+    bad = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    bad.files, bad.requests, bad.cut = {}, [], set()
+    bad_url = f"http://127.0.0.1:{bad.server_address[1]}"
+    bad.latest = {
+        "tag_name": "v1.1.0", "body": "", "html_url": f"{bad_url}/page",
+        "assets": [
+            {"name": mf.MANIFEST, "browser_download_url": f"{bad_url}/dl/{mf.MANIFEST}"},
+            {"name": mf.SIGNATURE, "browser_download_url": f"{bad_url}/dl/{mf.SIGNATURE}"},
+        ],
+    }
+    threading.Thread(target=bad.serve_forever, daemon=True).start()
+    try:
+        u2 = _updater(server, installed, tmp_path / "w2", sources=[f"{bad_url}/latest", f"{server.url}/latest"])
+        u2.check()
+        assert u2.status.state == "ready" and u2.status.version == "1.1.0"
+    finally:
+        bad.shutdown()
+
+
+def test_build_r2_latest():
+    release = _release()
+    rel = {
+        "tag_name": "v3.8.0",
+        "name": "SimpleQuant 3.8.0",
+        "body": "## 更新内容\n- 改进",
+        "html_url": "https://github.com/AllenPan-Git/SimpleQuant/releases/tag/v3.8.0",
+        "assets": [
+            {"name": "SimpleQuant-3.8.0-Setup.exe", "size": 100, "browser_download_url": "https://github.com/x"},
+            {"name": "manifest.json", "size": 20, "browser_download_url": "https://github.com/y"},
+        ],
+    }
+    out = release.build_r2_latest(rel, "https://dl.simplequant.org/", r2_names={"SimpleQuant-3.8.0-Setup.exe"})
+    assert out["tag_name"] == "v3.8.0" and out["html_url"] == rel["html_url"]
+    assert out["assets"][0]["browser_download_url"] == "https://dl.simplequant.org/v3.8.0/SimpleQuant-3.8.0-Setup.exe"
+    assert out["assets"][1]["browser_download_url"] == "https://github.com/y"

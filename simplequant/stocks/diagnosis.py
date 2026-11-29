@@ -1,5 +1,5 @@
 """
-持仓诊断（选股页「持仓诊断」标签）：用户输入一组股票持仓，整理它和一个股票池（对照）相比的样子，不打分、不给建议
+持仓诊断：根据本地股票和 ETF 日线整理持仓价值及风险，股票可与指定股票池对照。
 
     - 集中度：各股市值占比、最大一只 / 前三只合计、有效持仓数 = 1 / Σ占比²（N 只等权 = N）、行业占比（当前行业分类）
     - 风格：总市值、市盈率（TTM）、市净率、股息率、ROE 在股票池当天成分股里的百分位，组合按市值占比加权平均；
@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from .factors import dividend_yield
+from ..data import local_funds
 from ..engine.results import TRADING_DAYS
 from ..paths import CACHE_DIR
 
@@ -47,6 +48,8 @@ class Diagnosis:
     short_history: bool = False     # 有持仓上市不满一年，假设持有的走势从最晚上市那只开始
     missing: list = field(default_factory=list)       # 本地没有日线的代码
     unpriced: list = field(default_factory=list)      # 有日线但截至对照日没有价格的（如对照日之后才上市）
+    fund_codes: set[str] = field(default_factory=set)
+    unadjusted_funds: list[str] = field(default_factory=list)
 
 
 # ================= 持仓输入 =================
@@ -93,11 +96,13 @@ def parse_text(text: str, basics: pd.DataFrame | None) -> tuple[list[dict], list
     return [{"code": c, "shares": s} for c, s in found.items()], bad
 
 
-def from_account(state: dict) -> list[dict]:
-    """模拟账户 state.json 的当前持仓里的股票（sh. / sz. / bj. 开头）；其他品种（ETF、可转债）不计"""
+def from_account(state: dict, funds=()) -> list[dict]:
+    """读取股票与可匹配本地日线的场内基金持仓。"""
+    local_codes = {c.split(".")[-1]: c for c in funds}
     out = {}
     for p in state.get("positions") or []:
         code, size = str(p.get("symbol", "")), float(p.get("size") or 0)
+        code = local_codes.get(code, code)
         if re.fullmatch(r"(sh|sz|bj)\.\d{6}", code) and size > 0:
             out[code] = out.get(code, 0) + size
     return [{"code": c, "shares": s} for c, s in out.items()]
@@ -159,36 +164,66 @@ def _drawdown(s: pd.Series) -> float:
     return float((s / s.cummax() - 1).min())
 
 
-def diagnose(holdings: list[dict], pool_panel, hold_panel) -> Diagnosis:
-    """pool_panel：股票池面板（对照）；hold_panel：只含持仓股票的面板（build_panel(..., codes=)，同一交易日历）"""
-    asof = pool_panel.calendar[-1]
+def diagnose(holdings: list[dict], pool_panel, hold_panel, funds=None) -> Diagnosis:
+    """股票沿用原面板，场内基金从本地行情库读取。纯基金持仓可独立诊断。"""
+    funds = funds or {}
+    calendar = pool_panel.calendar if pool_panel is not None else pd.DatetimeIndex([])
+    end = calendar[-1] if len(calendar) else None
     shares = pd.Series({h["code"]: float(h["shares"]) for h in holdings})
-    have = [c for c in shares.index if hold_panel is not None and c in hold_panel.codes]
-    missing = [c for c in shares.index if c not in have]
-    names = dict(pool_panel.names)
+    names = dict(pool_panel.names) if pool_panel is not None else {}
+    fund_codes = set(shares.index) & funds.keys()
+    fund_bars = {}
+    unadjusted = []
+    for code in shares.index:
+        if code not in fund_codes:
+            continue
+        meta, bars = local_funds.load(funds[code], end)
+        if meta is not None:
+            fund_bars[code] = bars
+            names[code] = local_funds.name(meta)
+            if not meta.adjust:
+                unadjusted.append(code)
+    if end is None:
+        for bars in fund_bars.values():
+            calendar = calendar.union(bars.index)
+    asof = calendar[-1] if len(calendar) else None
+
+    stocks = [c for c in shares.index if c not in fund_codes and hold_panel is not None and c in hold_panel.codes]
+    available = [c for c in shares.index if c in stocks or c in fund_bars]
+    missing = [c for c in shares.index if c not in available]
     if hold_panel is not None:
         names.update(hold_panel.names)
 
-    price = hold_panel["raw_close"].loc[asof, have] if have else pd.Series(dtype=float)
-    unpriced = [c for c in have if not np.isfinite(price.get(c, np.nan))]
-    have = [c for c in have if c not in unpriced]
+    price = hold_panel["raw_close"].loc[asof, stocks].copy() if stocks else pd.Series(dtype=float)
+    close = hold_panel["close"].reindex(calendar).loc[:, stocks].copy() if stocks else pd.DataFrame(index=calendar)
+    traded = {c: hold_panel.tradable[c].reindex(calendar, fill_value=False) for c in stocks}
+    for code, bars in fund_bars.items():
+        aligned = bars["close"].reindex(calendar)
+        close[code] = aligned.ffill()
+        traded[code] = aligned.notna()
+        last = aligned.last_valid_index()
+        price.loc[code] = bars["raw_close"].get(last, np.nan)
+    unpriced = [c for c in available if not np.isfinite(price.get(c, np.nan))]
+    have = [c for c in available if c not in unpriced]
     price = price[have]
     value = shares[have] * price
     total = float(value.sum())
     weight = value / total if total > 0 else value * np.nan
 
     # 最后一个交易日早于对照日：多半是这只没更新（也可能是长期停牌），提示更新
-    traded = {c: hold_panel.tradable[c] for c in have}
     last_trade = {c: (s.index[s.to_numpy()][-1] if s.any() else None) for c, s in traded.items()}
     stale = {c: bool(not s.iloc[-20:].any()) for c, s in traded.items()}
 
-    pool_codes = pool_panel.member.loc[asof]
-    pool_codes = pool_codes[pool_codes & pool_panel.tradable.loc[asof]].index
-    pool_style = _style_frame(pool_panel, asof).loc[pool_codes]
-    hold_style = _style_frame(hold_panel, asof).loc[have] if have else pd.DataFrame(columns=STYLE)
+    pool_style = pd.DataFrame(columns=STYLE, dtype=float)
+    if pool_panel is not None:
+        pool_codes = pool_panel.member.loc[asof]
+        pool_codes = pool_codes[pool_codes & pool_panel.tradable.loc[asof]].index
+        pool_style = _style_frame(pool_panel, asof).loc[pool_codes]
+    hold_style = (_style_frame(hold_panel, asof).reindex(have) if stocks
+                  else pd.DataFrame(index=have, columns=STYLE, dtype=float))
     pct = _style_pct(hold_style, pool_style) if have else pd.DataFrame(columns=STYLE)
 
-    industry = hold_panel.industry.reindex(have).fillna("") if have else pd.Series(dtype=str)
+    industry = hold_panel.industry.reindex(have).fillna("") if stocks else pd.Series("", index=have, dtype=str)
     table = pd.DataFrame({"code": have, "name": [names.get(c, c) for c in have], "shares": shares[have].values,
                           "price": price.values, "value": value.values, "weight": weight.values,
                           "industry": industry.values, "stale": [stale[c] for c in have],
@@ -206,8 +241,11 @@ def diagnose(holdings: list[dict], pool_panel, hold_panel) -> Diagnosis:
         style_pct[k] = float((table.loc[ok, f"{k}_pct"] * w).sum() / w.sum()) if w.sum() > 0 else np.nan
 
     w = table["weight"]
-    ind = table.groupby("industry")["weight"].sum().sort_values(ascending=False)
-    pool_ind = pool_panel.industry.reindex(pool_codes).fillna("")
+    stock_rows = table.loc[~table["code"].isin(fund_codes)]
+    ind = stock_rows.groupby("industry")["weight"].sum().sort_values(ascending=False)
+    if len(ind) and fund_codes:
+        ind = ind / ind.sum()
+    pool_ind = pool_panel.industry.reindex(pool_style.index).fillna("") if pool_panel is not None else pd.Series(dtype=str)
     pool_cap = pool_style["mcap"]
     pool_w = (pool_cap.groupby(pool_ind).sum() / pool_cap.sum()) if pool_cap.notna().any() and pool_cap.sum() > 0 \
         else pool_ind.value_counts(normalize=True)
@@ -219,43 +257,56 @@ def diagnose(holdings: list[dict], pool_panel, hold_panel) -> Diagnosis:
 
     corr, avg_corr, pairs = None, np.nan, []
     curve, perf, short = None, {}, False
-    if have:
-        win = hold_panel.calendar[-LOOKBACK_DAYS - 1:]
-        close = hold_panel["close"].loc[win, have]
-        rets = close.pct_change().where(hold_panel.tradable.loc[win, have]).iloc[1:]
-        if len(have) >= 2:
-            c = rets.corr(min_periods=MIN_CORR_DAYS)
-            label = {code: names.get(code, code) for code in have}
-            corr = c.rename(index=label, columns=label).loc[table["name"], table["name"]]
-            iu = np.triu_indices(len(have), 1)
-            vals = c.to_numpy()[iu]
-            avg_corr = float(np.nanmean(vals)) if np.isfinite(vals).any() else np.nan
-            order = [i for i in np.argsort(-np.nan_to_num(vals, nan=-9)) if np.isfinite(vals[i])][:3]
-            pairs = [(label[have[iu[0][i]]], label[have[iu[1][i]]], float(vals[i])) for i in order]
+    close = close.iloc[-LOOKBACK_DAYS - 1:]
+    corr_codes = list(table["code"]) + [c for c in unpriced if c in fund_bars]
+    if len(corr_codes) >= 2:
+        active = pd.DataFrame(traded).loc[close.index, corr_codes]
+        rets = close[corr_codes].pct_change(fill_method=None).where(active).iloc[1:]
+        c = rets.corr(min_periods=MIN_CORR_DAYS)
+        label = {code: names.get(code, code) for code in corr_codes}
+        duplicates = pd.Index(label.values()).duplicated(keep=False)
+        for code, duplicate in zip(label, duplicates):
+            if duplicate:
+                label[code] = f"{label[code]} ({code.split('.')[-1]})"
+        corr = c.rename(index=label, columns=label)
+        iu = np.triu_indices(len(corr_codes), 1)
+        vals = c.to_numpy()[iu]
+        avg_corr = float(np.nanmean(vals)) if np.isfinite(vals).any() else np.nan
+        order = [i for i in np.argsort(-np.nan_to_num(vals, nan=-9)) if np.isfinite(vals[i])][:3]
+        pairs = [(label[corr_codes[iu[0][i]]], label[corr_codes[iu[1][i]]], float(vals[i])) for i in order]
 
+    if have:
+        close = close[have]
         # 假设现在的股数一直持有：每只 = 今天的市值 × 后复权价 / 今天的后复权价；从所有持仓都有价格的那天开始
         start = close.apply(lambda s: s.first_valid_index()).max()
-        short = start > close.index[0]
-        if start is not None and start < asof:
+        short = len(close) <= LOOKBACK_DAYS if fund_codes else False
+        short = short or (pd.notna(start) and start > close.index[0])
+        if pd.notna(start) and start < asof and close.iloc[-1].notna().all():
             sub = close.loc[start:].ffill()
             port = (sub / sub.iloc[-1] * value[have]).sum(axis=1)
-            bench = pool_panel.benchmark.reindex(sub.index).ffill()
-            curve = pd.DataFrame({"value": port, "benchmark": bench / bench.iloc[0] * port.iloc[0]})
+            curve = pd.DataFrame({"value": port})
             curve["drawdown"] = curve["value"] / curve["value"].cummax() - 1
-            for k, col in (("portfolio", "value"), ("benchmark", "benchmark")):
+            columns = [("portfolio", "value")]
+            if pool_panel is not None:
+                bench = pool_panel.benchmark.reindex(sub.index).ffill()
+                curve["benchmark"] = bench / bench.iloc[0] * port.iloc[0]
+                columns.append(("benchmark", "benchmark"))
+            for k, col in columns:
                 s = curve[col]
                 perf[k] = {"total_return": float(s.iloc[-1] / s.iloc[0] - 1),
                            "volatility": float(s.pct_change().std() * np.sqrt(TRADING_DAYS)),
                            "max_drawdown": _drawdown(s)}
-            rp, rb = curve["value"].pct_change().dropna(), curve["benchmark"].pct_change().dropna()
-            perf["beta"] = float(rp.cov(rb) / rb.var()) if rb.var() > 0 else np.nan
-            perf["corr"] = float(rp.corr(rb))
+            if pool_panel is not None:
+                rp, rb = curve["value"].pct_change().dropna(), curve["benchmark"].pct_change().dropna()
+                perf["beta"] = float(rp.cov(rb) / rb.var()) if rb.var() > 0 else np.nan
+                perf["corr"] = float(rp.corr(rb))
 
     return Diagnosis(asof=asof, holdings=table, pool_median={k: float(pool_style[k].median()) for k in STYLE},
                      style_pct=style_pct, style_cover=style_cover, concentration=concentration,
                      industries=industries, corr=corr, avg_corr=avg_corr, top_pairs=pairs, curve=curve,
-                     perf=perf, pool_size=len(pool_codes), bench_total_return=pool_panel.bench_total_return,
-                     short_history=bool(short), missing=missing, unpriced=unpriced)
+                     perf=perf, pool_size=len(pool_style), bench_total_return=bool(pool_panel is not None and pool_panel.bench_total_return),
+                     short_history=bool(short), missing=missing, unpriced=unpriced,
+                     fund_codes=fund_codes, unadjusted_funds=unadjusted)
 
 
 def build_hold_panel(store, universe: str, codes: list[str], start: str, end: str):

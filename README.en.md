@@ -84,7 +84,7 @@ The interface is available in **Chinese and English**, with light and dark theme
 
 ## Installation
 
-SimpleQuant runs on Windows 10 / 11 (64-bit), macOS 11 or later (Apple silicon) and Linux (x86_64). Download the file for your system from this repository's **Releases** page:
+SimpleQuant runs on Windows 10 / 11 (64-bit), macOS 11 or later (Apple silicon) and Linux (x86_64). Direct downloads are available at [**simplequant.org/#download**](https://simplequant.org/#download) (hosted on Cloudflare R2), or from this repository's **Releases** page:
 
 | System | File |
 |---|---|
@@ -112,7 +112,7 @@ After installing, download the data you need on the "01 Data" page (AKShare and 
 2. The Qt components for the window are included. If a minimal distribution reports missing system libraries, on Debian / Ubuntu install `sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libegl1`.
 
 ### Notes
-- **Automatic updates** (Windows from 0.1.1; macOS and Linux from their first release): after startup SimpleQuant checks GitHub Releases in the background and usually downloads only the files that changed. When the download is ready it asks you to restart; the files are replaced and the app reopens. If the full package is needed (over 30 MB) it asks first. Updates are verified by signature and SHA256, and a failed replacement keeps the previous version. Check manually or turn off automatic checks on the Settings page; if GitHub cannot be reached, download the new version from Releases. Windows 0.1.0 needs one manual install of a newer version.
+- **Automatic updates** (Windows from 0.1.1; macOS and Linux from their first release): after startup SimpleQuant checks for updates in the background (preferring Cloudflare R2, with automatic fallback to GitHub Releases) and usually downloads only the files that changed. When the download is ready it asks you to restart; the files are replaced and the app reopens. If the full package is needed (over 30 MB) it asks first. Updates are verified by signature and SHA256, and a failed replacement keeps the previous version. Check manually or turn off automatic checks on the Settings page; if automatic updates fail, download the new version from the website or Releases. Windows 0.1.0 needs one manual install of a newer version.
 - **Data folder** (market data, stock data, paper accounts, saved strategies, AI settings): `%LOCALAPPDATA%\SimpleQuant` on Windows, `~/Library/Application Support/SimpleQuant` on macOS, `~/.local/share/SimpleQuant` on Linux (under `XDG_DATA_HOME` if set). Upgrading and uninstalling leave it untouched. It can be moved to another drive under Settings → Data location (copied, then used after a restart; the old copy is deleted automatically). The error log is `logs/app.log` in the data folder.
 - **Daily paper-trading runs**: set them up with one click on the Paper Trading page. Windows uses Task Scheduler, macOS launchd, Linux a systemd user timer (crontab when systemd is not available).
 - **Command line**: `SimpleQuant --paper` advances all paper accounts without opening the window (the scheduled run uses this); `SimpleQuant --run-script picks.py` runs an exported selection script. On macOS the executable is `/Applications/SimpleQuant.app/Contents/MacOS/SimpleQuant`.

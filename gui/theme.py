@@ -333,6 +333,9 @@ code, pre {{ font-family: var(--sq-mono); }}
   border-left: 2px solid var(--sq-red); background: var(--sq-surface); }}
 .sq-new .sq-side-foot {{ display: flex; align-items: center; gap: 4px; padding: 10px 0 0; border-top: 1px solid var(--sq-border); }}
 .sq-new .sq-side-foot > :first-child {{ margin-right: auto; }}
+.sq-new .sq-side-note {{ padding: 6px 0 2px; font-size: 11px; line-height: 1.45; color: var(--sq-faint); white-space: nowrap; }}
+.sq-page-foot {{ width: 100%; margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--sq-border2);
+  font-size: 12px; line-height: 1.6; color: var(--sq-faint); }}
 .sq-new .sq-side-toggle {{ display: none; }}
 .q-tooltip.sq-tip {{ background: var(--sq-text); color: var(--sq-page); border-radius: 2px; font-size: 12px; padding: 4px 10px; }}
 @media (min-width: {SIDE_MINI_BELOW}px) {{ .sq-side-tip {{ display: none; }} }}
@@ -353,7 +356,7 @@ body.sq-side-open .sq-side-tip {{ display: none; }}
   {_MINI} .sq-side-badge {{ position: absolute; top: 9px; right: 9px; width: 6px; height: 6px; border-radius: 50%;
     background: var(--sq-red); font-size: 0; }}
   {_MINI} .sq-side-prog {{ left: 8px; right: 8px; bottom: 3px; }}
-  {_MINI} .sq-side-date, {_MINI} .sq-side-group {{ display: none; }}
+  {_MINI} .sq-side-date, {_MINI} .sq-side-group, {_MINI} .sq-side-note {{ display: none; }}
   {_MINI} .sq-side-cloud {{ justify-content: center; padding: 8px 0; border: 0; background: transparent; margin: 2px 0; }}
   {_MINI} .sq-side-cloud-text {{ display: none; }}
   {_MINI} .sq-side-sep {{ display: block; height: 1px; margin: 8px 4px; padding: 0; background: var(--sq-border); }}

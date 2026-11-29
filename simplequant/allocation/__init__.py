@@ -1,8 +1,7 @@
 """
-风险偏好与资产配置：风险测评 → 参考配置 → 组合回测
+资产配置：风险约束设定 → 规则权重试算 → 组合回测
 
-    data_cache/allocation/profile.json   最近一次风险测评结果
-    data_cache/allocation/config.json    自定义候选、选用的候选、再平衡方式
+    data_cache/allocation/config.json    风险档位、最大回撤上限、自定义候选、选用的候选、再平衡方式
 """
 
 import json
@@ -10,27 +9,13 @@ import json
 import pandas as pd
 
 from ..paths import CACHE_DIR
-from .questionnaire import QUESTIONS, LEVELS, LEVEL_DESC, MIN_SCORE, MAX_SCORE, Profile, evaluate, preset_profile
 from .sleeves import (CLASSES, KINDS, DEFAULT_SLEEVES, sleeve_returns, risk_stats, risk_grade, missing_data,
                       download, find_dataset)
 from .portfolio import REBALANCE, PortfolioResult, backtest, common_returns
-from .allocate import CLASS_WEIGHTS, suggest, checks, sleeve_table
+from .allocate import (DEFAULT_LEVEL, LEVELS, LEVEL_DESC, DEFAULT_MAX_DD, CLASS_WEIGHTS,
+                       suggest, checks, sleeve_table)
 
 ROOT = CACHE_DIR / "allocation"
-
-
-def load_profile(root=None) -> Profile | None:
-    p = (root or ROOT) / "profile.json"
-    try:
-        return Profile(**json.loads(p.read_text(encoding="utf-8"))) if p.exists() else None
-    except (OSError, json.JSONDecodeError, TypeError):
-        return None
-
-
-def save_profile(profile: Profile, root=None):
-    root = root or ROOT
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "profile.json").write_text(json.dumps(profile.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load_config(root=None) -> dict:
@@ -41,6 +26,10 @@ def load_config(root=None) -> dict:
             cfg = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             cfg = {}
+    level = cfg.get("level", DEFAULT_LEVEL)
+    cfg["level"] = level if level in LEVELS else DEFAULT_LEVEL
+    max_dd = cfg.get("max_dd")
+    cfg["max_dd"] = float(max_dd) if isinstance(max_dd, (int, float)) and 0 < max_dd <= 1 else DEFAULT_MAX_DD[cfg["level"]]
     cfg.setdefault("custom", [])                                   # 用户添加的候选
     cfg.setdefault("enabled", [s["id"] for s in DEFAULT_SLEEVES])  # 选用的候选 id
     cfg.setdefault("rebalance", "quarterly")

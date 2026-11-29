@@ -42,6 +42,57 @@ def test_from_account_stocks_only():
                            {"symbol": "sz.123001", "size": 0}, {"symbol": "sh.600519", "size": 100}]}
     assert D.from_account(state) == [{"code": "sh.600519", "shares": 200}]
     assert D.from_account({}) == []
+    assert D.from_account(state, {"sh.510300": []}) == [
+        {"code": "sh.600519", "shares": 200}, {"code": "sh.510300", "shares": 1000},
+    ]
+
+
+def test_etf_diagnosis_uses_unadjusted_market_value_and_adjusted_returns(tmp_path, monkeypatch, panel):
+    from simplequant.data import library, local_funds
+    from conftest import make_prices
+
+    monkeypatch.setattr(library, "LIB_DIR", tmp_path)
+    bars = make_prices(n=len(panel.calendar)).set_axis(panel.calendar)
+    daily = bars.assign(raw_close=2.5)
+    library.save(daily, library.DatasetMeta("fund", "510300 沪深300ETF", "510300",
+                                           "akshare", "1d", "hfq"), tmp_path)
+    library.save(bars, library.DatasetMeta("no_raw", "518880 黄金ETF", "518880",
+                                          "akshare", "1d", "hfq"), tmp_path)
+    funds = local_funds.datasets()
+    items = [{"code": "sh.510300", "shares": 400}, {"code": "sh.518880", "shares": 200}]
+
+    only_funds = D.diagnose(items, None, None, funds)
+    assert only_funds.pool_size == 0 and "benchmark" not in only_funds.curve
+    assert only_funds.holdings.iloc[0]["value"] == pytest.approx(1000)
+    assert only_funds.unpriced == ["sh.518880"]
+    assert only_funds.corr.loc["沪深300ETF", "黄金ETF"] == pytest.approx(1)
+    assert only_funds.curve.iloc[-1]["value"] == pytest.approx(1000)
+    assert only_funds.curve["value"].pct_change().dropna().to_numpy() == pytest.approx(
+        bars["close"].iloc[-D.LOOKBACK_DAYS - 1:].pct_change().dropna().to_numpy())
+
+    stock = panel.codes[0]
+    mixed = D.diagnose([{"code": stock, "shares": 100}, items[0]], panel, panel, funds)
+    assert set(mixed.holdings["code"]) == {stock, "sh.510300"}
+    fund_row = mixed.holdings.set_index("code").loc["sh.510300"]
+    assert pd.isna(fund_row["pe_pct"])
+    assert mixed.style_cover["pe"] == pytest.approx(1 - fund_row["weight"])
+    assert mixed.industries["weight"].sum() == pytest.approx(1)
+    assert {"value", "benchmark", "drawdown"} == set(mixed.curve)
+
+
+def test_legacy_adjusted_etf_can_use_separate_unadjusted_local_series(tmp_path, monkeypatch):
+    from simplequant.data import library, local_funds
+    from conftest import make_prices
+
+    monkeypatch.setattr(library, "LIB_DIR", tmp_path)
+    bars = make_prices(n=10)
+    library.save(bars, library.DatasetMeta("hfq", "ETF", "159919", "akshare", "1d", "hfq"), tmp_path)
+    library.save(bars.assign(close=3).tail(2),
+                 library.DatasetMeta("raw", "ETF", "159919", "akshare", "1d"), tmp_path)
+    meta, data = local_funds.load(local_funds.datasets()["sz.159919"])
+    assert meta.adjust == "hfq"
+    assert len(data) == len(bars) and data["close"].iloc[-1] == bars["close"].iloc[-1]
+    assert data["raw_close"].dropna().tolist() == [3, 3]
 
 
 def test_holdings_file_roundtrip(tmp_path, monkeypatch):

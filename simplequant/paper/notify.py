@@ -129,7 +129,8 @@ def _http_json(method: str, url: str, payload: dict | None = None,
         headers["Content-Type"] = "application/json; charset=utf-8"
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        from ..llm.hosted import ssl_context
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
                 data = json.loads(raw) if raw.strip() else {}

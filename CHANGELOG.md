@@ -5,6 +5,14 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.9.3（2026-11-30）
+
+### 更新内容
+- 修复：云端数据包下载、托管额度查询与模拟盘推送请求在校验 HTTPS 证书时，合并加载系统根证书与内置 `certifi` 根证书包，解决部分 Windows、macOS 或 Linux 环境下报 `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate` 导致无法下载云端数据包的问题
+
+### Changes
+- Fixed: cloud data pack downloads, hosted quota queries, and paper-trading notification requests now load both system root certificates and the bundled `certifi` CA store for HTTPS verification, resolving `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate` errors on affected Windows, macOS, and Linux environments
+
 ## 3.9.2（2026-11-30）
 
 ### 更新内容

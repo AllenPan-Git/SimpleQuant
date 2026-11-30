@@ -893,3 +893,25 @@ def test_explain_allocation_and_compare_runs():
     curr = {"name": "新版", "metrics": {"total_return": 0.18, "max_drawdown": -0.10}, "setup": {"data": "510300"}}
     assert compare_runs(fake2, prev, curr, ["新增 8% 移动止损"], "旧规则", "新规则", "zh") == "- 回撤明显收窄"
     assert fake2.calls[0]["messages"][0]["content"].startswith("Backtest A/B comparison:\n")
+
+
+def test_hosted_ssl_context_loads_certifi_and_recovers_from_bad_env(monkeypatch):
+    import ssl
+    from simplequant.llm import hosted
+
+    hosted.ssl_context.cache_clear()
+    try:
+        ctx = hosted.ssl_context()
+        assert ctx.check_hostname is True
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.cert_store_stats()["x509_ca"] > 0
+
+        # 模拟系统默认证书加载失败（如无效的 SSL_CERT_FILE），仍能回退加载 certifi 根证书
+        hosted.ssl_context.cache_clear()
+        monkeypatch.setattr(ssl, "create_default_context", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("bad SSL_CERT_FILE")))
+        ctx2 = hosted.ssl_context()
+        assert ctx2.check_hostname is True
+        assert ctx2.verify_mode == ssl.CERT_REQUIRED
+        assert ctx2.cert_store_stats()["x509_ca"] > 0
+    finally:
+        hosted.ssl_context.cache_clear()

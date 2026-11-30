@@ -7,9 +7,11 @@ SIMPLEQUANT_HOSTED_URL 覆盖，便于本地测试）。
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import ssl
 import urllib.error
 import urllib.request
 import uuid
@@ -24,6 +26,25 @@ _UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}
 
 HOSTED_API_ROOT = os.environ.get("SIMPLEQUANT_HOSTED_URL", "https://api.simplequant.org").rstrip("/")
 HOSTED_AI_BASE = HOSTED_API_ROOT if HOSTED_API_ROOT.endswith("/v1/ai") else f"{HOSTED_API_ROOT}/v1/ai"
+
+
+@functools.lru_cache(maxsize=1)
+def ssl_context() -> ssl.SSLContext:
+    """构造 HTTPS 校验上下文：合并系统根证书与 certifi 证书包，避免 macOS 打包版或缺失 GTS 根证书的 Windows 校验失败。"""
+    try:
+        ctx = ssl.create_default_context()
+    except OSError:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+    try:
+        import certifi
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            ctx.load_verify_locations(cafile=cafile)
+    except Exception:  # noqa: BLE001 - certifi 不可用时退回系统默认证书
+        pass
+    return ctx
 
 
 class HostedError(RuntimeError):
@@ -149,7 +170,7 @@ def query_quota(api_key: str = "", timeout: float = 10.0, lang: str = "zh") -> d
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         code, msg = _parse_err_body(e.read())
@@ -166,7 +187,7 @@ def list_cloud_packs(timeout: float = 10.0, lang: str = "zh") -> dict:
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data.get("packs", {}) if isinstance(data, dict) else {}
     except urllib.error.HTTPError as e:
@@ -246,7 +267,7 @@ def download_cloud_pack(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
             left_hdr = resp.headers.get("X-SQ-Pack-Left")
             pack_left = int(left_hdr) if left_hdr and left_hdr.isdigit() else None

@@ -414,7 +414,8 @@ def sign_unix(version: str, token: str, out_root: Path = OUT_ROOT, wait_min: flo
 
 
 # ---------- 发布草稿 ----------
-def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN, local_r2: bool = False):
+def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN, local_r2: bool = False,
+            skip_ci_wait: bool = False):
     """按 CHANGELOG.md 重新生成说明；等该标签的 GitHub Actions 全部结束且通过、各平台清单都已签名，再公开"""
     s = github(token)
     tag = f"v{version}"
@@ -429,22 +430,25 @@ def publish(version: str, token: str, wait_min: float = CI_WAIT_MIN, local_r2: b
     if missing:
         die(f"草稿里还缺 {', '.join(missing)}；先运行 release.py --sign-only")
     body = release_notes(version, f"SimpleQuant-{version}-Setup.exe")
-    sha = git("rev-list", "-n", "1", tag)
-    deadline = time.time() + wait_min * 60
-    print(f"等待 {tag} 的 GitHub Actions 全部结束（三平台测试与打包约 15~20 分钟）…")
-    while True:
-        # 公开仓库查询运行状态不需要令牌（fine-grained 令牌未必有 Actions 权限）
-        runs = requests.get(f"{API}/actions/runs", params={"head_sha": sha, "event": "push"},
-                            timeout=30).json().get("workflow_runs", [])
-        runs = [r for r in runs if r["head_branch"] == tag]     # 同一提交先前推到 ci/** 分支的运行不算
-        if runs and all(r["status"] == "completed" for r in runs):
-            bad = [f"{r['name']}：{r['conclusion']}" for r in runs if r["conclusion"] != "success"]
-            if bad:
-                die(f"GitHub Actions 没有全部通过（{'；'.join(bad)}），不发布。确认无碍后可在网页上发布")
-            break
-        if time.time() > deadline:
-            die(f"等了 {wait_min} 分钟 GitHub Actions 还没结束；结束后再运行 release.py publish")
-        time.sleep(30)
+    if not skip_ci_wait:
+        sha = git("rev-list", "-n", "1", tag)
+        deadline = time.time() + wait_min * 60
+        print(f"等待 {tag} 的 GitHub Actions 全部结束（三平台测试与打包约 15~20 分钟）…")
+        while True:
+            # 公开仓库查询运行状态不需要令牌（fine-grained 令牌未必有 Actions 权限）
+            runs = requests.get(f"{API}/actions/runs", params={"head_sha": sha, "event": "push"},
+                                timeout=30).json().get("workflow_runs", [])
+            runs = [r for r in runs if r["head_branch"] == tag]     # 同一提交先前推到 ci/** 分支的运行不算
+            if runs and all(r["status"] == "completed" for r in runs):
+                bad = [f"{r['name']}：{r['conclusion']}" for r in runs if r["conclusion"] != "success"]
+                if bad:
+                    die(f"GitHub Actions 没有全部通过（{'；'.join(bad)}），不发布。确认无碍后可在网页上发布")
+                break
+            if time.time() > deadline:
+                die(f"等了 {wait_min} 分钟 GitHub Actions 还没结束；结束后再运行 release.py publish")
+            time.sleep(30)
+    else:
+        print(f"已跳过等待 {tag} 的 GitHub Actions 测试完成，直接公开已签名的三平台发布包…")
     # 修改发布草稿时必须同时传 tag_name，否则 GitHub 会把草稿的标签重置成 untagged-…
     r = s.patch(f"{API}/releases/{rel['id']}", json={"tag_name": tag, "body": body, "draft": False}, timeout=30)
     r.raise_for_status()
@@ -711,6 +715,7 @@ def main():
     ap.add_argument("--upload", action="store_true", help="ci：上传到当前标签的发布草稿")
     ap.add_argument("--publish", action="store_true", help="兼容旧参数（现已默认一步到底公开，可用 --draft 停在草稿）")
     ap.add_argument("--local-r2", action="store_true", help="publish 后由本机同步 R2（默认交由 GitHub Actions 云端同步）")
+    ap.add_argument("--skip-tests", action="store_true", help="三平台打包与清单签名完成后不等 GitHub Actions 测试 job，直接公开")
     ap.add_argument("--version", default=None, help="sync-r2：指定版本号（默认同步 GitHub 最新正式版）")
     args = ap.parse_args()
     if args.command == "keygen":
@@ -721,7 +726,7 @@ def main():
     if args.command == "ci":
         return ci(args.upload)
     if args.command == "publish":
-        return publish(__version__, load_token(), local_r2=args.local_r2)
+        return publish(__version__, load_token(), local_r2=args.local_r2, skip_ci_wait=args.skip_tests)
     if args.command == "sync-r2":
         tok = (os.environ.get("SIMPLEQUANT_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
                or (TOKEN_FILE.read_text(encoding="utf-8").strip() if TOKEN_FILE.exists() else None))
@@ -730,7 +735,7 @@ def main():
     auto_publish = not args.draft
     if args.sign_only:
         sign_targets(__version__, load_token(), UNIX_TARGETS if args.local_build else ALL_TARGETS)
-        return publish(__version__, load_token(), local_r2=args.local_r2) if auto_publish else None
+        return publish(__version__, load_token(), local_r2=args.local_r2, skip_ci_wait=args.skip_tests) if auto_publish else None
 
     version = __version__
     print(f"SimpleQuant {version}")
@@ -764,7 +769,7 @@ def main():
         sign_targets(version, token, ALL_TARGETS)
 
     if auto_publish:
-        publish(version, token, local_r2=args.local_r2)
+        publish(version, token, local_r2=args.local_r2, skip_ci_wait=args.skip_tests)
     else:
         print("检查草稿无误后运行 release.py publish（也可在网页上点 Publish release）。")
 

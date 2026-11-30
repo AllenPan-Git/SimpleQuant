@@ -632,11 +632,16 @@ def test_hosted_device_id_and_token(tmp_path, monkeypatch):
 
 
 def test_hosted_quota_and_pack_download_roundtrip(tmp_path, monkeypatch):
+    import io
     import threading
+    import zipfile
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from simplequant.llm import hosted
 
-    payload_zip = b"PK\x03\x04dummy-zip-bytes" * 100
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("meta.txt", "dummy-zip-bytes" * 100)
+    payload_zip = buf.getvalue()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -697,12 +702,84 @@ def test_hosted_quota_and_pack_download_roundtrip(tmp_path, monkeypatch):
 
         prog = []
         dest, left = hosted.download_cloud_pack("sq-OK1234", "stocks", tmp_path / "stocks.zip",
-                                                on_progress=lambda d, tot: prog.append((d, tot)))
+                                                on_progress=lambda d, tot: prog.append((d, tot)),
+                                                cache_dir=tmp_path / "cache")
         assert dest.read_bytes() == payload_zip and left == 2 and prog[-1] == (len(payload_zip), len(payload_zip))
 
         with pytest.raises(hosted.HostedError, match="下载次数已用完"):
-            hosted.download_cloud_pack("sq-EMPTY", "stocks", tmp_path / "fail.zip")
+            hosted.download_cloud_pack("sq-EMPTY", "stocks", tmp_path / "fail.zip", cache_dir=tmp_path / "cache")
         assert not (tmp_path / "fail.zip").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_hosted_pack_download_resumes_after_truncation(tmp_path, monkeypatch):
+    """中途断流时自动带着 offset 发起 206 续传并拼出完整 zip，绝不把残缺文件交给解压。"""
+    import io
+    import threading
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from simplequant.llm import hosted
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", "hello-resume-" * 500)
+    payload_zip = buf.getvalue()
+    cut = len(payload_zip) // 2
+    seen_offsets = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            data = json.loads(self.rfile.read(length).decode())
+            offset = int(data.get("offset", 0) or 0)
+            seen_offsets.append(offset)
+            if offset == 0:
+                # 第一次模拟中途断流：声明完整长度但只发前半段
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(payload_zip)))
+                self.send_header("X-SQ-Pack-Total", str(len(payload_zip)))
+                self.send_header("X-SQ-Pack-Version", "etag-v1")
+                self.send_header("X-SQ-Pack-Left", "2")
+                self.send_header("X-SQ-Pack-Deducted", "1")
+                self.end_headers()
+                self.wfile.write(payload_zip[:cut])
+                self.wfile.flush()
+                return
+            rem = payload_zip[offset:]
+            self.send_response(206)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(rem)))
+            self.send_header("Content-Range", f"bytes {offset}-{len(payload_zip) - 1}/{len(payload_zip)}")
+            self.send_header("X-SQ-Pack-Total", str(len(payload_zip)))
+            self.send_header("X-SQ-Pack-Version", "etag-v1")
+            self.send_header("X-SQ-Pack-Left", "2")
+            self.send_header("X-SQ-Pack-Deducted", "0")
+            self.end_headers()
+            self.wfile.write(rem)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        monkeypatch.setenv("SIMPLEQUANT_HOSTED_URL", f"http://127.0.0.1:{port}")
+        meta = {}
+        dest, left = hosted.download_cloud_pack(
+            "sq-OK1234", "stocks", tmp_path / "resumed.zip",
+            meta_out=meta, cache_dir=tmp_path / "cache",
+        )
+        assert seen_offsets == [0, cut]
+        assert dest.read_bytes() == payload_zip
+        assert zipfile.is_zipfile(dest)
+        assert left == 2
+        assert meta.get("deducted") is True
+        assert meta.get("version") == "etag-v1"
     finally:
         srv.shutdown()
         srv.server_close()

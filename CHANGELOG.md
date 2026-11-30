@@ -5,6 +5,14 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.9.4（2026-11-30）
+
+### 更新内容
+- 修复：云端数据包下载新增 `Content-Length` 完整性校验、ZIP 文件头尾校验与自动断点续传（基于服务端 `Range / offset` 续传），并保留同版本断点缓存，解决大文件下载中途断流导致报 `BadZipFile: File is not a zip file` 的问题
+
+### Changes
+- Fixed: cloud data pack downloads now verify `Content-Length` completeness and ZIP integrity, automatically resume via server-side `Range / offset` on mid-stream disconnects, and preserve same-version partial downloads so truncated transfers no longer fail with `BadZipFile: File is not a zip file`
+
 ## 3.9.3（2026-11-30）
 
 ### 更新内容

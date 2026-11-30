@@ -5,6 +5,16 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.9.1（2026-11-30）
+
+### 更新内容
+- 修复：增量补丁更新删除旧文件后自动清理对应 `__pycache__` 与变空的父目录，并在打包版启动时自动清理 `_internal` 下的残留空目录，彻底解决从 `v3.8.0` 及更早版本自动更新后因残留空目录（如 `simplejson`）被识别为命名空间包导致的启动报错
+- 说明：若此前已自动更新至 `v3.9.0` 后无法打开，直接下载本版本完整安装包覆盖安装即可恢复（本地行情、策略、模拟账户与设置均会保留，不会丢失）
+
+### Changes
+- Fixed: incremental patch updates now remove stale `__pycache__` entries and prune emptied parent directories on Windows, macOS, and Linux, and packaged builds prune leftover empty directories under `_internal` on startup to prevent `ImportError` crashes (such as empty `simplejson` namespace packages) when upgrading from `v3.8.0` or earlier
+- Note: if you already updated to `v3.9.0` and the app fails to start, download and run the full `v3.9.1` installer over the existing installation to recover (all local market data, strategies, paper accounts, and settings are preserved)
+
 ## 3.9.0（2026-11-29）
 
 ### 更新内容

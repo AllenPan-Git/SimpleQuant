@@ -32,6 +32,21 @@ function Test-Hash([string]$file, [string]$sha) {
 
 function Get-Native([string]$rel) { $rel.Replace('/', '\') }
 
+function Get-PatchParent([string]$rel) {
+    $prefix = $app + '\'
+    $path = [IO.Path]::GetFullPath((Join-Path $app (Get-Native $rel)))
+    if (-not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return }
+    $parent = [IO.Path]::GetDirectoryName($path)
+    $dir = $app
+    $parts = $path.Substring($prefix.Length).Split('\')
+    for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+        $dir = Join-Path $dir $parts[$i]
+        $item = Get-Item -LiteralPath $dir -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    }
+    return $parent
+}
+
 function Wait-AppExit {
     $prefix = $app + '\'
     $deadline = (Get-Date).AddSeconds(90)
@@ -90,12 +105,30 @@ function Invoke-Patch {
         }
         throw $err
     }
-    # Old bytecode next to replaced .py files would be ignored anyway (timestamps differ); remove it to be safe
-    foreach ($f in @($p.files)) {
-        if ($f.path.EndsWith('.py')) {
-            $cache = Join-Path (Split-Path -Parent (Join-Path $app (Get-Native $f.path))) '__pycache__'
-            if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue }
-        }
+    # Clear stale bytecode after successful replacement, before pruning its parent directories.
+    $paths = @($p.files | ForEach-Object { $_.path }) + @($p.removed)
+    foreach ($path in $paths) {
+        if ($path -notlike '*.py') { continue }
+        try {
+            $dir = Get-PatchParent $path
+            if ($dir) {
+                $cache = Join-Path $dir '__pycache__'
+                $item = Get-Item -LiteralPath $cache -Force -ErrorAction SilentlyContinue
+                if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } catch {}
+    }
+    foreach ($r in @($p.removed)) {
+        try {
+            $dir = Get-PatchParent $r
+            while ($dir -and $dir.TrimEnd('\') -ne $app) {
+                # Non-recursive deletion fails if the directory contains any entries.
+                [IO.Directory]::Delete($dir)
+                $dir = [IO.Path]::GetDirectoryName($dir)
+            }
+        } catch {}
     }
     try {
         if (Test-Path -LiteralPath $p.uninstall_key) {

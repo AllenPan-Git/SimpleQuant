@@ -343,7 +343,10 @@ class Updater:
             shutil.rmtree(tmp, ignore_errors=True)
             check = plan["all_files"]
         else:
-            shutil.copytree(self.app_dir, new, symlinks=True)
+            # 运行时生成的缓存不随补丁复制，清单明确包含的缓存文件仍须保留。
+            has_packaged_cache = any("__pycache__" in Path(r).parts for r in plan["all_files"])
+            ignore = None if has_packaged_cache else shutil.ignore_patterns("__pycache__")
+            shutil.copytree(self.app_dir, new, symlinks=True, ignore=ignore)
             with zipfile.ZipFile(archive) as z:
                 for r in plan["files"]:
                     target = new / r
@@ -356,9 +359,18 @@ class Updater:
                     if mode := (info.external_attr >> 16) & 0o777:      # 在 macOS / Linux 上打的包带权限位
                         target.chmod(mode)
             for r in plan["removed"]:
-                p = new / r
+                rel = Path(r)
+                p = new / rel
+                parents = [new / parent for parent in rel.parents if parent.parts]
+                if any(parent.is_symlink() for parent in reversed(parents)):
+                    continue
                 if p.is_symlink() or p.is_file():
                     p.unlink()
+                for parent in parents:
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
             self._sync_links(new, plan["links"])
             check = {r: plan["all_files"][r] for r in plan["files"]}
         for r, (sha, _) in check.items():

@@ -12,6 +12,23 @@ import os
 import sys
 
 
+def _prune_empty_internal_dirs(root=None):
+    """清理旧版补丁留下的空目录，避免它们被识别为命名空间包。"""
+    if root is None:
+        if not getattr(sys, "frozen", False):
+            return
+        root = getattr(sys, "_MEIPASS", None)
+    if not root or not os.path.isdir(root) or os.path.islink(root):
+        return
+    base = os.fspath(root)
+    for directory, _, files in os.walk(base, topdown=False, followlinks=False):
+        if directory != base and not files:
+            try:
+                os.rmdir(directory)
+            except OSError:
+                pass
+
+
 def _ensure_streams():
     """
     打包成窗口程序后 sys.stdout / stderr 为 None，部分库直接调用 .write 会报错；
@@ -98,5 +115,6 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()   # 打包后参数优化、数据下载的子进程需要它，必须在最前面
+    _prune_empty_internal_dirs()
     _ensure_streams()
     sys.exit(main())

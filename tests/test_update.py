@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from main import _prune_empty_internal_dirs
 from simplequant.update import client, ed25519, manifest as mf
 from simplequant.update.client import Updater
 
@@ -133,9 +134,10 @@ def server():
 
 
 OLD = {"SimpleQuant.exe": b"exe" * 1000, "_internal/a.py": b"a = 1\n", "_internal/b.dll": b"same" * 100,
-       "_internal/old.py": b"old\n"}
+       "_internal/simplejson/nested/old.py": b"old\n", "_internal/pkg/old.dat": b"obsolete",
+       "_internal/pkg/keep.dat": b"keep"}
 NEW = {"SimpleQuant.exe": b"exe" * 1000, "_internal/a.py": b"a = 2\n", "_internal/b.dll": b"same" * 100,
-       "_internal/pkg/new.py": "新文件 = True\n".encode("utf-8")}
+       "_internal/pkg/new.py": "新文件 = True\n".encode("utf-8"), "_internal/pkg/keep.dat": b"keep"}
 
 
 def _write_tree(root: Path, files: dict):
@@ -203,7 +205,7 @@ def test_patch_download_and_staging(server, installed, tmp_path):
     plan = json.loads((tmp_path / "work" / "ready.json").read_text(encoding="utf-8"))
     assert plan["mode"] == "patch"
     assert sorted(f["path"] for f in plan["files"]) == ["_internal/a.py", "_internal/pkg/new.py"]
-    assert plan["removed"] == ["_internal/old.py"]
+    assert plan["removed"] == ["_internal/simplejson/nested/old.py", "_internal/pkg/old.dat"]
     staging = Path(plan["staging"])
     assert (staging / "_internal/a.py").read_bytes() == NEW["_internal/a.py"]
     assert not (staging / "SimpleQuant.exe").exists()         # 没变的文件不下载
@@ -330,16 +332,19 @@ def test_script_applies_patch(server, installed, tmp_path):
     """含中文和空格的路径；替换、新增、删除；成功后清掉备份"""
     app = tmp_path / "程序 目录"
     shutil.copytree(installed, app)
-    (app / "_internal" / "__pycache__").mkdir()
+    _write_tree(app, {"_internal/__pycache__/a.pyc": b"stale",
+                      "_internal/simplejson/nested/__pycache__/old.pyc": b"stale"})
     _publish(server, tmp_path)
     u = _updater(server, app, tmp_path)
     u.check()
     plan = json.loads((tmp_path / "work" / "ready.json").read_text(encoding="utf-8"))
     res = _run_script(plan, tmp_path)
-    assert res["ok"] and res["version"] == "1.1.0"
+    assert res["ok"] and res["version"] == "1.1.0", res
     assert mf.hash_tree(app) == mf.hash_tree(tmp_path / "build-1.1.0")
     assert not (tmp_path / "work" / "backup").exists()
     assert not (app / "_internal" / "__pycache__").exists()
+    assert not (app / "_internal" / "simplejson").exists()
+    assert (app / "_internal" / "pkg" / "keep.dat").read_bytes() == b"keep"
 
 
 @needs_ps
@@ -349,7 +354,7 @@ def test_script_rolls_back_when_a_file_is_locked(server, installed, tmp_path):
     u.check()
     plan = json.loads((tmp_path / "work" / "ready.json").read_text(encoding="utf-8"))
     plan["files"].sort(key=lambda f: f["path"])                  # a.py 先替换，再处理被占用的 new.py 位置
-    (installed / "_internal" / "pkg").mkdir()
+    _write_tree(installed, {"_internal/__pycache__/a.pyc": b"old bytecode"})
     locked = installed / "_internal" / "pkg" / "new.py"
     locked.write_bytes(b"in use")
     before = mf.hash_tree(installed)
@@ -434,6 +439,9 @@ def test_manifest_names_and_links():
 
 
 def test_unix_patch_builds_new_tree(server, installed, tmp_path):
+    _write_tree(installed, {"_internal/__pycache__/a.pyc": b"stale",
+                            "_internal/simplejson/nested/__pycache__/old.pyc": b"stale"})
+    before = mf.hash_tree(installed)
     links = {"_internal/link.py": "a.py"} if _can_symlink(tmp_path) else {}
     build = _publish_unix(server, tmp_path, links=links)
     u = _updater(server, installed, tmp_path, system="linux")
@@ -443,11 +451,68 @@ def test_unix_patch_builds_new_tree(server, installed, tmp_path):
     new = Path(plan["new_dir"])
     assert plan["mode"] == "swap" and new.name == installed.name
     assert mf.hash_tree(new) == mf.hash_tree(build) and mf.links_tree(new) == mf.links_tree(build)
-    assert mf.hash_tree(installed) != mf.hash_tree(build)           # 当前程序目录不动
+    assert not (new / "_internal" / "__pycache__").exists()
+    assert not (new / "_internal" / "simplejson").exists()
+    assert mf.hash_tree(installed) == before
     assert not any(n.endswith(".tar.gz") for n, _ in server.requests)
     u2 = _updater(server, installed, tmp_path, system="linux")
     u2.startup()
     assert u2.status.state == "ready" and u2.status.version == "1.1.0"
+
+
+def test_startup_prunes_empty_internal_dirs(tmp_path):
+    root = tmp_path / "_internal"
+    (root / "simplejson" / "nested").mkdir(parents=True)
+    (root / "kept" / "empty").mkdir(parents=True)
+    _write_tree(root, {"kept/data.txt": b"keep"})
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    link = root / "link"
+    has_link = _can_symlink(tmp_path)
+    if has_link:
+        link.symlink_to(outside, target_is_directory=True)
+
+    _prune_empty_internal_dirs(root)
+
+    assert not (root / "simplejson").exists()
+    assert not (root / "kept" / "empty").exists()
+    assert (root / "kept" / "data.txt").read_bytes() == b"keep"
+    assert (outside / "empty").is_dir()
+    if has_link:
+        assert link.is_symlink()
+    empty_root = tmp_path / "empty_root"
+    (empty_root / "empty").mkdir(parents=True)
+    _prune_empty_internal_dirs(empty_root)
+    assert list(empty_root.iterdir()) == []
+
+
+def test_startup_prunes_default_root_only_when_frozen(tmp_path, monkeypatch):
+    empty = tmp_path / "simplejson" / "nested"
+    empty.mkdir(parents=True)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    _prune_empty_internal_dirs()
+    assert empty.is_dir()
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _prune_empty_internal_dirs()
+    assert tmp_path.is_dir() and not (tmp_path / "simplejson").exists()
+
+
+def test_startup_skips_directories_it_cannot_remove(tmp_path, monkeypatch):
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (tmp_path / "empty").mkdir()
+    rmdir = os.rmdir
+
+    def remove(path):
+        if Path(path) == blocked:
+            raise PermissionError(path)
+        rmdir(path)
+
+    monkeypatch.setattr(os, "rmdir", remove)
+    _prune_empty_internal_dirs(tmp_path)
+    assert blocked.is_dir() and not (tmp_path / "empty").exists()
 
 
 def test_unix_falls_back_to_archive(server, installed, tmp_path):
@@ -546,7 +611,8 @@ def test_release_patches_and_unix_manifest_checks(tmp_path):
     out.mkdir()
     patches = release.make_patches("1.1.0", app, files, {"1.0.0": old}, out, "linux-x86_64")
     p = patches["1.0.0"]
-    assert p["name"] == "SimpleQuant-1.1.0-linux-x86_64-from-1.0.0.zip" and p["removed"] == ["_internal/old.py"]
+    assert p["name"] == "SimpleQuant-1.1.0-linux-x86_64-from-1.0.0.zip"
+    assert p["removed"] == ["_internal/simplejson/nested/old.py", "_internal/pkg/old.dat"]
     with zipfile.ZipFile(out / p["name"]) as z:
         assert sorted(z.namelist()) == ["_internal/a.py", "_internal/pkg/new.py"]
     assert release.make_patches("1.1.0", app, files, {"1.0.0": old}, out)["1.0.0"]["name"] == \

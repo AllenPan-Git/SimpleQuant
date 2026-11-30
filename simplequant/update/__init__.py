@@ -16,6 +16,7 @@ HOME_PAGE = f"https://github.com/{REPO}"
 RELEASES_PAGE = f"{HOME_PAGE}/releases"
 ISSUES_PAGE = f"{HOME_PAGE}/issues"
 DISCUSSIONS_PAGE = f"{HOME_PAGE}/discussions"
+BILIBILI_FEEDBACK_PAGE = "https://www.bilibili.com/opus/1276439189203714089"
 CHANGELOG_PAGE = f"{HOME_PAGE}/blob/main/CHANGELOG.md"
 SPONSOR_PAGE = "https://afdian.com/a/allengit"          # 爱发电主页；留空时界面只显示「GitHub 打星」
 R2_BASE = "https://dl.simplequant.org"

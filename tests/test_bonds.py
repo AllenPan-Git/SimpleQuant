@@ -373,3 +373,39 @@ def test_call_days_counts_trigger_days_and_filters(store):
                                      "max_call_days": 10}))
     assert not (m & (p["call_days"] > 10)).any().any()
     assert "cb_call_days" in factors_for("cb") and "cb_call_days" not in factors_for("stock")
+
+
+def test_update_uses_batch_values_for_recent_incremental(tmp_path):
+    """近期增量更新（≥5 只）优先调用一次 values_since 批量拉取，不再逐只调单债 value 接口"""
+    codes = [f"11300{i}" for i in range(1, 6)]
+    st0 = CBStore(tmp_path / "cb")
+    for c in codes:
+        _daily("2023-06-01", "2023-06-29", 105).to_parquet(st0._path(c))
+    pd.DataFrame([{"code": c, "delist_date": pd.NaT, "coupons": "", "coupon_text": None} for c in codes]) \
+        .to_parquet(st0.root / "info.parquet")
+    st0._save_manifest({c: "2023-06-29" for c in codes})
+
+    batch_calls, single_calls = [], []
+
+    def fake_daily(c):
+        return pd.DataFrame({"date": ["2023-06-29", "2023-06-30"], "open": [105.0, 106.0],
+                             "high": [106.0, 107.0], "low": [104.0, 105.0], "close": [105.0, 106.5],
+                             "volume": [1000.0, 2000.0]})
+
+    def fake_batch(since):
+        batch_calls.append(since)
+        return {c: pd.DataFrame({"DATE": ["2023-06-30 00:00:00"], "FCLOSE": [106.5], "PUREBONDVALUE": [96.0],
+                                 "SWAPVALUE": [88.0], "SWAPPRICE": [10.0], "SYFE": [5e8]}) for c in codes}
+
+    def fake_single(c, since):
+        single_calls.append((c, since))
+        raise AssertionError("should not call single-bond value when batch succeeded")
+
+    st = CBStore(tmp_path / "cb", fetchers={"daily": fake_daily, "value": fake_single, "values_since": fake_batch})
+    errs = st.update(codes, "2023-06-30", workers=2)
+    assert errs == {}
+    assert batch_calls == ["2023-06-19"]
+    assert single_calls == []
+    df = st.load("113001")
+    assert df.index[-1] == pd.Timestamp("2023-06-30")
+    assert df.loc["2023-06-30", "conv_value"] == pytest.approx(88.0)

@@ -115,6 +115,9 @@ def _start_telemetry():
 
 def run(native: bool = True, port: int = 0, show: bool = True, check_updates: bool = True):
     """check_updates=False：界面测试、截图用的服务器不联网检查更新，也不启用使用统计"""
+    if os.name == "nt":
+        from gui.storage import enable_windows_storage_retry
+        enable_windows_storage_retry(app.storage)
     register()
     if check_updates:
         app.on_startup(_start_update_check)

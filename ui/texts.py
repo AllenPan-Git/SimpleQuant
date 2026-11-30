@@ -2434,12 +2434,15 @@ np.log(x)  x.where(x > 0)  x.clip(lower, upper)
                        "use \"See what is sent\" to check them. "
                        "Turning it off deletes statistics not yet sent."),
     "set.fb": L("反馈意见", "Feedback"),
-    "set.fb_ph": L("问题、建议或遇到的困难（最多 2000 字）。匿名提交，附带版本与系统，不含联系方式。",
+    "set.fb_ph": L("问题、建议或遇到的困难（最多 2000 字）。匿名提交，附带版本与系统，不含联系方式，无法单独回复。",
                    "Problems, suggestions or difficulties (up to 2000 characters). Sent anonymously with the version and "
-                   "system; no contact details."),
+                   "system; no contact details, so individual replies are not possible."),
     "set.fb_send": L("提交反馈", "Send feedback"),
-    "set.fb_reply": L("如需回复，请到 GitHub Discussions 发帖", "For a reply, post on GitHub Discussions"),
-    "set.fb_ok": L("已提交，感谢反馈。", "Sent. Thank you for the feedback."),
+    "set.fb_reply": L("如需讨论或查看回复，请前往 GitHub Discussions", "For discussion or replies, visit GitHub Discussions"),
+    "set.fb_bilibili": L("或前往 B 站反馈置顶动态", "Bilibili feedback thread"),
+    "set.fb_ok": L("已提交，感谢反馈。由于本通道为匿名提交，无法单独回复，相关说明与答复将集中发布于 GitHub Discussions 或 B 站反馈置顶动态。",
+                   "Sent. Thank you for the feedback. Submissions are anonymous and cannot be replied to directly; "
+                   "responses are posted on GitHub Discussions."),
     "set.fb_empty": L("请先填写反馈内容。", "Please enter some feedback first."),
     "set.fb_too_long": L("反馈内容超过 2000 字。", "The feedback is longer than 2000 characters."),
     "set.fb_rate_limited": L("提交过于频繁，请稍后再试。", "Too many submissions; please try again later."),

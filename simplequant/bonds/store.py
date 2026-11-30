@@ -186,14 +186,45 @@ def fetch_value(code: str, since: str | None = None) -> pd.DataFrame:
         r = requests.get(EM_URL, params=params, timeout=20)
         r.raise_for_status()
         return r.json()
-    js = with_retry(get, retries=3, wait=2.0)
+    js = net.call("eastmoney", get, retries=3, wait=2.0)
     data = (js.get("result") or {}).get("data") or []
     return pd.DataFrame(data, columns=VALUE_FIELDS.split(",")) if data else pd.DataFrame(columns=VALUE_FIELDS.split(","))
 
 
+def fetch_values_since(since: str) -> dict[str, pd.DataFrame]:
+    """按日期一次分页拉取全市场所有可转债的东方财富价值分析（日常增量只需几页，比逐只请求降频 95%+）"""
+    import requests
+    cols = VALUE_FIELDS.split(",")
+    rows: list[dict] = []
+    page = 1
+    while True:
+        params = {"sty": "ZCODE," + VALUE_FIELDS, "token": EM_TOKEN, "st": "DATE", "sr": "1", "source": "WEB",
+                  "type": "RPTA_WEB_KZZ_LS", "filter": f"(DATE>='{since}')", "p": str(page), "ps": "500"}
+
+        def get(p=params):
+            r = requests.get(EM_URL, params=p, timeout=20)
+            r.raise_for_status()
+            return r.json()
+        js = net.call("eastmoney", get, retries=3, wait=2.0)
+        res = js.get("result") or {}
+        data = res.get("data") or []
+        if not data:
+            break
+        rows.extend(data)
+        if page >= int(res.get("pages") or 1):
+            break
+        page += 1
+    by_code: dict[str, list[dict]] = {}
+    for row in rows:
+        code = str(row.get("ZCODE") or "")
+        if code:
+            by_code.setdefault(code, []).append(row)
+    return {c: pd.DataFrame(v, columns=cols) for c, v in by_code.items()}
+
+
 def fetch_info(code: str) -> dict:
     import akshare as ak
-    df = with_retry(lambda: ak.bond_zh_cov_info(symbol=code, indicator="基本信息"), retries=3, wait=2.0)
+    df = net.call("eastmoney", lambda: ak.bond_zh_cov_info(symbol=code, indicator="基本信息"), retries=3, wait=2.0)
     if df is None or not len(df):
         raise ValueError(f"no terms for {code} / 没有 {code} 的条款")
     return process_info(df.iloc[0].to_dict())
@@ -288,8 +319,10 @@ def fetch_index(start: str, end: str, primary=None, backups=None, now: dt.dateti
 class CBStore:
     def __init__(self, root: Path = ROOT, fetchers: dict | None = None):
         self.root = Path(root)
-        self.f = {"list": fetch_list, "daily": fetch_daily, "value": fetch_value, "info": fetch_info,
-                  "index": fetch_index, **(fetchers or {})}
+        # 测试只替换单债 value 时不自动走真实批量接口
+        default_batch = fetch_values_since if not (fetchers and "value" in fetchers and "values_since" not in fetchers) else None
+        self.f = {"list": fetch_list, "daily": fetch_daily, "value": fetch_value, "values_since": default_batch,
+                  "info": fetch_info, "index": fetch_index, **(fetchers or {})}
         (self.root / "daily").mkdir(parents=True, exist_ok=True)
 
     # ---------- 列表与条款 ----------
@@ -398,11 +431,25 @@ class CBStore:
     def update(self, codes: list[str], end: str, workers: int = 3, progress=None) -> dict[str, str]:
         jobs = self.plan(codes, end)
         manifest, errors = self._manifest(), {}
+        cutoff = (pd.Timestamp(end) - pd.Timedelta(days=45)).strftime("%Y-%m-%d")
+        inc = {c: s for c, s in jobs.items() if s and s >= cutoff}
+        batch_values: dict[str, pd.DataFrame] | None = None
+        batch_err: Exception | None = None
+        if len(inc) >= 5 and self.f.get("values_since"):
+            try:
+                batch_values = self.f["values_since"](min(inc.values()))
+            except Exception as e:  # noqa: BLE001 - 东财批量失败：已熔断时快速失败，否则回退单债请求
+                if isinstance(e, net.Paused) or net.paused("eastmoney"):
+                    batch_err = e
+        empty_val = pd.DataFrame(columns=VALUE_FIELDS.split(","))
 
         def one(c):
             try:
+                if batch_err is not None and c in inc:
+                    return c, None, f"{type(batch_err).__name__}: {batch_err}"
                 sina = self.f["daily"](c)
-                value = self.f["value"](c, jobs[c])
+                value = batch_values.get(c, empty_val) if (batch_values is not None and c in inc) \
+                    else self.f["value"](c, jobs[c])
                 return c, (sina, value), ""
             except Exception as e:  # noqa: BLE001
                 return c, None, f"{type(e).__name__}: {e}"
@@ -477,7 +524,7 @@ class CBStore:
                     checkpoint()
                 if progress:
                     progress(done, n)
-        retry = list(errors)                     # 失败的单线程再试一次
+        retry = [c for c, msg in errors.items() if not msg.startswith("Paused:")]   # 失败的单线程再试一次；已被熔断的跳过
         for c in retry:
             c, data, err = one(c)
             if not err:

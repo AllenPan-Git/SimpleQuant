@@ -6,8 +6,8 @@ import json
 from nicegui import run, ui
 
 from simplequant import telemetry
-from simplequant.update import DISCUSSIONS_PAGE
-from gui.common import t
+from simplequant.update import BILIBILI_FEEDBACK_PAGE, DISCUSSIONS_PAGE
+from gui.common import lang, t
 from gui.widgets import notice
 
 
@@ -87,6 +87,8 @@ def _feedback():
     ui.label(t("set.fb")).classes("text-sm mt-2")
     text = ui.textarea(placeholder=t("set.fb_ph")).props(f"outlined autogrow maxlength={telemetry.FEEDBACK_CHARS}") \
         .classes("w-full md:w-2/3").mark("set_fb_text")
-    with ui.row().classes("items-center gap-4"):
+    with ui.row().classes("items-center gap-4 flex-wrap"):
         btn = ui.button(t("set.fb_send"), icon="send", on_click=send).props("outline no-caps").mark("set_fb_send")
         ui.link(t("set.fb_reply"), DISCUSSIONS_PAGE, new_tab=True).classes("text-sm").mark("link:set.fb_reply")
+        if lang() == "zh" and BILIBILI_FEEDBACK_PAGE:
+            ui.link(t("set.fb_bilibili"), BILIBILI_FEEDBACK_PAGE, new_tab=True).classes("text-sm").mark("link:set.fb_bilibili")

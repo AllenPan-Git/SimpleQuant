@@ -1141,18 +1141,24 @@ def _selection_pending(strat, next_cash: float = 0.0) -> list[dict]:
         for d, gap in gaps.items():
             raw_price = d.close[0] * d.ratio[0]
             lots = int(gap * scale / (raw_price * (1 + strat.p.cash_buffer)) / strat.p.lot_size)
-            if lots < 1 and d in held:
+            if lots < 1:
                 continue
             out.append({"symbol": d._name, "side": "buy", "size": float(lots * strat.p.lot_size),
                         "ref_price": float(raw_price), "reason": ("sel.reason_picked", {})})
         return out
     per_name = strat.broker.getvalue() * strat.p.position_pct / 100 / len(target)
+    cash = strat.broker.getcash() + freed
     for d in target:
         if d in held or d._name in strat.p.exit_next:
             continue
         raw_price = d.close[0] * d.ratio[0]
-        lots = int(per_name / (raw_price * (1 + strat.p.cash_buffer)) / strat.p.lot_size)
-        out.append({"symbol": d._name, "side": "buy", "size": float(lots * strat.p.lot_size),
+        alloc = min(per_name, cash / (1 + strat.p.cash_buffer))
+        lots = int(alloc / (raw_price * (1 + strat.p.cash_buffer)) / strat.p.lot_size)
+        if lots < 1:
+            continue
+        raw_shares = lots * strat.p.lot_size
+        cash -= raw_shares * raw_price * (1 + strat.p.cash_buffer)
+        out.append({"symbol": d._name, "side": "buy", "size": float(raw_shares),
                     "ref_price": float(raw_price), "reason": ("sel.reason_picked", {})})
     return out
 

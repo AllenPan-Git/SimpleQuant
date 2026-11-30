@@ -138,6 +138,20 @@ def selection_codes(uni: pd.DataFrame, since: pd.Timestamp) -> list[str]:
     return sorted(uni.loc[dates >= (snap if pd.notna(snap) else since), "code"].unique())
 
 
+def _check_refresh_errors(errors, label: str, total: int | None = None) -> None:
+    """日线批量更新大面积失败时报错，避免静默用旧个股/个债日线 + 新指数重放导致悄悄跳过调仓日"""
+    if not isinstance(errors, dict) or not errors:
+        return
+    n = len(errors)
+    limit = min(total, max(10, int(total * 0.2))) if total else 20
+    if n >= limit:
+        code, msg = next(iter(errors.items()))
+        raise RuntimeError(
+            f"{label} daily data update failed for {n} symbols (first: {code}: {msg}) / "
+            f"{label} 日线更新失败（{n} 只，首条：{code}: {msg}）"
+        )
+
+
 def refresh_selection_data(acc: PaperAccount, store, done: set | None = None, workers: int = 4,
                            calendar: pd.DatetimeIndex | None = None, progress=None) -> None:
     """选股账户：增量更新股票池里用得到的股票（见 selection_codes）；同一次运行中同样的范围只更新一次。
@@ -154,8 +168,9 @@ def refresh_selection_data(acc: PaperAccount, store, done: set | None = None, wo
     if universe.kind(acc.universe) == "cb":          # 可转债：列表、条款、指数、日线一起增量更新
         first = (pd.Timestamp(acc.start) - pd.Timedelta(days=panel_warmup_days(acc.spec))).date().isoformat()
         report = steps(progress, ["cb_list", "cb_info", "cb_index", "cb_daily"])
-        universe.update(acc.universe, first, today, workers=workers,
-                        progress=lambda name, i, n: report(f"cb_{name}", i, n))
+        errors = universe.update(acc.universe, first, today, workers=workers,
+                                 progress=lambda name, i, n: report(f"cb_{name}", i, n))
+        _check_refresh_errors(errors, acc.universe)
         done.add(acc.universe)
         return
     first = store.load_index(UNIVERSES[acc.universe]["index"]).index[0].date().isoformat() \
@@ -174,7 +189,8 @@ def refresh_selection_data(acc: PaperAccount, store, done: set | None = None, wo
     store.update_index(UNIVERSES[acc.universe]["index"], first, today)
     codes = selection_codes(uni, since)
     report("stocks")
-    store.update(codes, first, today, workers=workers, progress=on("stocks"))
+    errors = store.update(codes, first, today, workers=workers, progress=on("stocks"))
+    _check_refresh_errors(errors, acc.universe, total=len(codes))
     if fin:
         report("fin")
         store.update_fundamentals(codes, int(first[:4]) - 1, workers=workers, progress=on("fin"))
@@ -194,12 +210,19 @@ def load_selection_panel(acc: PaperAccount, store):
     """
     选股账户的面板。仍放全部进过股票池的股票（包括 refresh_selection_data 不再更新的、早已调出的）：
     它们在面板区间里不是成分股，各种计算先按成分股筛掉，数据旧了不影响结果；少放几列反而会改变横截面统计的
-    浮点运算顺序，分数几乎相同的股票可能换了先后，与账本里已记录的成交对不上
+    浮点运算顺序，分数几乎相同的股票可能换了先后，与账本里已记录的成交对不上。
+    若基准指数已更新到最新一天、但所有个股/个债日线都还没有当天行情（例如收盘后指数先发布、个债晚发布），
+    则截断到最后一个有行情的交易日，避免模拟盘把当天当成完整数据并悄悄跳过调仓日。
     """
     from ..stocks import universe
     idx = universe.load_benchmark(acc.universe, store)
     start = max(idx.index[0], _panel_since(acc))
-    return universe.build(acc.universe, start.date().isoformat(), idx.index[-1].date().isoformat(), store)
+    panel = universe.build(acc.universe, start.date().isoformat(), idx.index[-1].date().isoformat(), store)
+    has_bar = panel.tradable.any(axis=1)
+    if len(has_bar) and not bool(has_bar.iloc[-1]) and bool(has_bar.any()):
+        last_ok = has_bar[has_bar].index[-1]
+        panel = universe.build(acc.universe, start.date().isoformat(), last_ok.date().isoformat(), store)
+    return panel
 
 
 def _reason(r):

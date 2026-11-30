@@ -674,3 +674,67 @@ def test_run_all_updates_local_library(monkeypatch, tmp_path, _no_library_sync):
     library_sync.set_enabled(False)
     assert not library_sync.enabled() and library_sync.sync(logs.append) is None
     assert json.loads((tmp_path / "options.json").read_text(encoding="utf-8")) == {"update_library": False}
+
+
+def test_selection_pending_skips_zero_lot_buys():
+    """选股明日信号：单只目标资金不足买 1 手时不生成 0 股买入信号（普通模式与定投模式一致）"""
+    panel = make_panel(days=300)
+    # 拉高其中一只的股价，使 5 万资金分 10 只时买不起 1 手
+    for f in ("open", "high", "low", "close", "raw_open", "raw_high", "raw_low", "raw_close"):
+        if f in panel.fields:
+            panel.fields[f] = panel.fields[f].copy()
+            panel.fields[f].iloc[:, 0] *= 20.0
+    cal = panel.calendar.append(pd.bdate_range(panel.calendar[-1] + pd.Timedelta(days=1), periods=10))
+    month_ends = pd.Series(panel.calendar, index=panel.calendar).groupby(panel.calendar.to_period("M")).last()
+    d = next(x for x in month_ends if x > panel.calendar[150])
+    start = panel.calendar[120].date().isoformat()
+    sub = truncate_panel(panel, d)
+
+    for broker in (BrokerConfig(cash=50_000), BrokerConfig(cash=50_000, contribution=1_000)):
+        res = run_selection(sub, {**SPEC, "top_n": 10}, broker, start=start, allow_empty=True,
+                            next_days=next_trading_days(cal, d))
+        buys = [x for x in res.pending if x["side"] == "buy"]
+        assert all(x["size"] >= 100 for x in buys)
+
+
+def test_refresh_selection_data_raises_on_mass_errors(monkeypatch, tmp_path):
+    """可转债 / 选股日线大面积更新失败时必须报错，不能静默继续并标记为已更新"""
+    from simplequant.paper import runner
+    from simplequant.stocks import universe as uni_mod
+
+    acc = SimpleNamespace(universe="cb", start="2026-10-16",
+                          spec={"kind": "selection", "universe": "cb", "factors": [], "top_n": 10})
+    cal = pd.bdate_range("2026-10-01", "2026-11-30")
+    monkeypatch.setattr(runner, "latest_expected_day", lambda c: pd.Timestamp("2026-11-30"))
+    monkeypatch.setattr(uni_mod, "update", lambda *a, **kw: {f"110{i:03d}": "timeout" for i in range(25)})
+    done = set()
+    with pytest.raises(RuntimeError, match="25"):
+        runner.refresh_selection_data(acc, store=None, done=done, calendar=cal)
+    assert "cb" not in done
+
+
+def test_load_selection_panel_trims_unpublished_tail(monkeypatch):
+    """基准指数已到最新一天但所有个股/个债日线都还没有当天数据时，截断到最后一个有行情的交易日"""
+    from simplequant.paper import runner
+    from simplequant.stocks import universe as uni_mod
+
+    panel = make_panel(days=120)
+    last_day = panel.calendar[-1]
+    prev_day = panel.calendar[-2]
+    panel_missing = truncate_panel(panel, last_day)
+    panel_missing.tradable = panel_missing.tradable.copy()
+    panel_missing.tradable.loc[last_day] = False
+
+    built_ends = []
+
+    def fake_build(u, start, end, store):
+        built_ends.append(end)
+        return panel_missing if end == last_day.date().isoformat() else truncate_panel(panel, pd.Timestamp(end))
+
+    monkeypatch.setattr(uni_mod, "load_benchmark", lambda u, s: panel.benchmark.to_frame("close"))
+    monkeypatch.setattr(uni_mod, "build", fake_build)
+    acc = SimpleNamespace(universe="cb", start=panel.calendar[60].date().isoformat(),
+                          spec={"kind": "selection", "universe": "cb", "factors": [], "top_n": 5})
+    out = runner.load_selection_panel(acc, store=None)
+    assert out.calendar[-1] == prev_day
+    assert built_ends == [last_day.date().isoformat(), prev_day.date().isoformat()]

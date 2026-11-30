@@ -5,6 +5,22 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.9.2（2026-11-30）
+
+### 更新内容
+- 修复：选股模拟盘「待执行信号」过滤掉单只配额或可用资金不足一手的 0 股买入信号，与实际开盘成交口径保持一致
+- 修复：选股与可转债模拟盘更新数据时，若日线大面积下载失败将明确报错而不再静默推进；若基准指数领先于个股或个债日线，自动截断至最后有行情的交易日并提示「当天数据未发布」，避免调仓日被悄悄跳过
+- 改进：可转债近期增量更新改用东方财富按日期批量分页拉取全市场价值分析数据（大幅减少请求次数），并为东方财富接口接入请求限速与熔断快速失败，降低触发限流的概率
+- 修复：Windows 上界面状态文件被短暂占用时自动重试保存，避免最近的界面偏好和报告历史在重启后丢失
+- 改进：设置页匿名反馈区补充说明，并在中文界面新增 B 站反馈置顶动态入口
+
+### Changes
+- Fixed: selection paper-trading pending signals now skip buy orders smaller than one lot (0 shares) and apply the same available-cash cap as actual open-price execution
+- Fixed: selection and convertible-bond paper updates now surface errors when daily downloads fail broadly instead of advancing silently, and trim trailing days where the benchmark leads all constituent bars so rebalance dates are not skipped silently
+- Improved: recent incremental convertible-bond updates now fetch Eastmoney valuation metrics in bulk by date instead of per-bond requests, with rate limiting and circuit-breaker fast-fail enabled for Eastmoney endpoints
+- Fixed: Windows now retries saving interface state when the file is temporarily locked, preserving recent preferences and report history across restarts
+- Improved: clarified anonymous feedback notice in Settings and added a Bilibili feedback thread link in the Chinese interface
+
 ## 3.9.1（2026-11-30）
 
 ### 更新内容

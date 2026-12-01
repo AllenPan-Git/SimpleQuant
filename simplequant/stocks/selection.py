@@ -54,6 +54,8 @@ from . import factors as F
 from .dividends import split_factor, tax_rate
 
 REBALANCE = {"monthly": L("每月", "Monthly"), "weekly": L("每周", "Weekly")}
+ALLOCATION = {"equal": L("等权分配", "Equal weight"), "rank": L("排名优先", "Rank priority")}
+RANK_BACKUP_EXTRA = 20
 DIVIDEND = {"reinvest": L("分红再投资（后复权）", "Reinvest dividends (back-adjusted)"),
             "cash": L("现金分红并扣红利税", "Cash dividends, taxed")}
 DEFAULT_FILTERS = {"exclude_st": True, "min_list_days": 250}
@@ -197,7 +199,7 @@ class Schedule:
     scores: dict                    # 调仓日 -> {代码: 得分}
     skipped: list = field(default_factory=list)   # 可选股票不足而跳过的调仓日
     ml: dict | None = None          # 机器学习合成：训练信息与样本外 IC（ml.ml_scores / ml.summary）
-    candidates: dict = field(default_factory=dict)  # 缓冲区模式：调仓日 -> [(代码, 得分)]（前 keep_n 名）
+    candidates: dict = field(default_factory=dict)  # 调仓日 -> [(代码, 得分)]（含缓冲区或排名优先替补）
 
 
 def effective_filters(panel, spec: dict) -> dict:
@@ -218,6 +220,124 @@ def keep_top_n(spec: dict) -> int:
 def uses_buffer(spec: dict) -> bool:
     """是否启用了调仓缓冲区（keep_n > top_n）"""
     return keep_top_n(spec) > int(spec.get("top_n") or 10)
+
+
+def allocation_mode(spec: dict) -> str:
+    """资金分配方式：'equal'（等权，默认）或 'rank'（排名优先）"""
+    return "rank" if spec.get("allocation") == "rank" else "equal"
+
+
+def max_single_pct_of(spec: dict) -> float | None:
+    """单只仓位上限（%）；未设置或为 0 时返回 None（自动计算）"""
+    v = spec.get("max_single_pct")
+    return float(v) if v not in (None, "", 0) else None
+
+
+def effective_max_single_pct(position_pct: float, top_n: int, max_single_pct=None) -> float:
+    """单只仓位上限（%）：显式设置则夹紧到 [0, position_pct]；否则 top_n<=1 取 position_pct，其余取 min(position_pct/2, 2×等权)"""
+    pos = float(position_pct)
+    if max_single_pct not in (None, "", 0):
+        return min(pos, max(0.0, float(max_single_pct)))
+    n = int(top_n)
+    if n <= 1:
+        return pos
+    equal_pct = pos / n
+    return min(pos / 2.0, equal_pct * 2.0)
+
+
+def _plan_rank_buys(
+    total_value: float,
+    avail_cash: float,
+    position_pct: float,
+    top_n: int,
+    max_single_pct,
+    lot_size: int,
+    cash_buffer: float,
+    kept_items: list[dict],
+    candidates: list[dict],
+    top_up: bool = False,
+) -> tuple[list[tuple[str, float, float]], list[tuple[str, dict]]]:
+    """
+    排名优先两轮分配（回测下单与模拟盘待执行信号共用）：
+    1. 按排名依次各买 1 手，受总仓位、可用现金和单只上限约束，买不起或超上限则顺延替补；
+    2. 剩余资金每次补离等权目标（总资产 × 仓位 ÷ top_n）最远且能买 1 手的新买标的（定投时含可买保留股）。
+    kept_items: [{"name": str, "value": float, "price": float, "can_buy": bool}]
+    candidates: [{"name": str, "price": float, "can_buy": bool}]（按得分从高到低，已排除保留股）
+    返回 ([(name, raw_shares, price)], [(log_key, kwargs)])
+    """
+    n = max(1, int(top_n))
+    invest_budget = max(0.0, float(total_value)) * (float(position_pct) / 100.0)
+    equal_target = invest_budget / n
+    single_cap = max(0.0, float(total_value)) * (effective_max_single_pct(position_pct, n, max_single_pct) / 100.0)
+    rem_cash = max(0.0, float(avail_cash))
+    rem_budget = max(0.0, invest_budget - sum(float(x["value"]) for x in kept_items))
+    slots_needed = max(0, n - len(kept_items))
+
+    events: list[tuple[str, dict]] = []
+    picked: list[dict] = []
+
+    # 第一轮：按排名优先各买 1 手
+    for rank_idx, cand in enumerate(candidates):
+        if len(picked) >= slots_needed:
+            break
+        name = cand["name"]
+        price = float(cand["price"])
+        if not cand.get("can_buy", True):
+            if rank_idx < n:
+                events.append(("sel.buy_blocked", {"name": name}))
+            continue
+        lot_cost = price * lot_size
+        if lot_cost <= 0:
+            continue
+        if lot_cost > single_cap:
+            if rank_idx < n:
+                events.append(("sel.rank_skip_cap", {"name": name, "cost": lot_cost, "cap": single_cap}))
+            continue
+        if lot_cost * (1.0 + cash_buffer) > rem_cash or lot_cost > rem_budget:
+            if rank_idx < n:
+                events.append(("sel.rank_skip_cash", {"name": name, "cost": lot_cost}))
+            continue
+        rem_cash -= lot_cost * (1.0 + cash_buffer)
+        rem_budget -= lot_cost
+        picked.append({"name": name, "price": price, "lots": 1, "value": lot_cost, "can_buy": True})
+
+    # 第二轮：余额向等权目标补齐，每次挑缺口最大者补 1 手
+    pool = list(picked)
+    if top_up:
+        for k in kept_items:
+            if k.get("can_buy", True):
+                pool.append({"name": k["name"], "price": float(k["price"]), "lots": 0,
+                             "value": float(k["value"]), "can_buy": True})
+
+    while pool:
+        best_item = None
+        best_gap = 0.0
+        for item in pool:
+            gap = equal_target - item["value"]
+            if gap <= 0:
+                continue
+            lot_cost = item["price"] * lot_size
+            if lot_cost <= 0:
+                continue
+            if item["value"] + lot_cost > equal_target:
+                continue
+            if item["value"] + lot_cost > single_cap:
+                continue
+            if lot_cost * (1.0 + cash_buffer) > rem_cash or lot_cost > rem_budget:
+                continue
+            if gap > best_gap:
+                best_gap = gap
+                best_item = item
+        if best_item is None:
+            break
+        lot_cost = best_item["price"] * lot_size
+        best_item["lots"] += 1
+        best_item["value"] += lot_cost
+        rem_cash -= lot_cost * (1.0 + cash_buffer)
+        rem_budget -= lot_cost
+
+    orders = [(item["name"], float(item["lots"] * lot_size), item["price"]) for item in pool if item["lots"] > 0]
+    return orders, events
 
 
 FIN_EXEMPT_RISK = ("max_debt_ratio", "min_current_ratio")
@@ -558,6 +678,8 @@ def build_schedule(panel, spec: dict, start=None, next_days=None, cache: dict | 
                             neutral=spec.get("neutralize"), horizon=horizon,
                             lookback=int(spec.get("ic_lookback", 252)), cache=sub)
     keep_n = keep_top_n(spec)
+    is_rank = allocation_mode(spec) == "rank"
+    cand_n = max(keep_n, top_n + RANK_BACKUP_EXTRA) if is_rank else keep_n
     prev_picks = set()
     candidates = {}
     for d in dates:
@@ -570,9 +692,10 @@ def build_schedule(panel, spec: dict, start=None, next_days=None, cache: dict | 
             skipped.append(d)
             continue
         ordered = row.sort_values(ascending=False)
+        if cand_n > top_n:
+            candidates[d] = list(ordered.head(cand_n).items())
         if keep_n > top_n:
             pool = list(ordered.head(keep_n).index)
-            candidates[d] = list(ordered.head(keep_n).items())
             if prev_picks:
                 kept = [c for c in pool if c in prev_picks][:top_n]
                 new = [c for c in pool if c not in prev_picks][:top_n - len(kept)]
@@ -653,6 +776,7 @@ class SelectionFeed(bt.feeds.PandasData):
 
 class SelectionStrategy(bt.Strategy):
     params = (("schedule", None), ("position_pct", 95), ("lot_size", 100), ("cash_buffer", 0.01),
+              ("allocation", "equal"), ("max_single_pct", None), ("keep_n", 0),
               ("dividends", None),        # 现金分红模式：{日期: [(代码, 每股现金, 每股送股, 每股转增)]}
               ("exit_next", ()),          # 下一个开盘必须卖出的代码（模拟盘的明日信号）
               ("contributions", None),    # 定投：{日期: 追加金额}
@@ -666,6 +790,7 @@ class SelectionStrategy(bt.Strategy):
     def __init__(self):
         self.by_name = {d._name: d for d in self.datas}
         self.target = None             # 下一个开盘要执行的名单
+        self.target_cands = None       # 排名优先模式：候选买入代码（按得分从高到低，已排除保留股）
         self.retry_sell = set()        # 卖不出、待重试的持仓
         # 买入时的真实股数。持有期间分红会改变后复权因子，若按当前因子折算，分红会变成"多出来的股票"；
         # 实际账户里股数不变、分红是现金，所以持仓和卖出都用买入时的股数（市值/成交额仍包含分红）
@@ -709,6 +834,7 @@ class SelectionStrategy(bt.Strategy):
                 if dd >= self.max_drawdown:
                     self.dd_stopped = True
                     self.target = []
+                    self.target_cands = None
                     self.log("sel.dd_stop", dd=f"{dd * 100:.1f}%", peak=f"{self.peak_val:,.2f}", val=f"{val:,.2f}")
                     return
             else:
@@ -718,6 +844,18 @@ class SelectionStrategy(bt.Strategy):
                     self.log("sel.dd_resume", date=str(d.date()), val=f"{val:,.2f}")
 
         if not self.dd_stopped and d in self.picks:
+            if self.p.allocation == "rank" and self.picks[d]:
+                top_n = int(self.p.top_n)
+                cands = self.candidates.get(d) or [(c, 0.0) for c in self.picks[d]]
+                keep_limit = max(top_n, int(self.p.keep_n or 0))
+                held_codes = {x._name for x in self._held() - self.retry_sell}
+                keep_pool = [c for c, _ in cands[:keep_limit]]
+                kept = [c for c in keep_pool if c in held_codes][:top_n]
+                kept_set = set(kept)
+                self.target = kept
+                self.target_cands = [c for c, _ in cands if c not in kept_set]
+                return
+            self.target_cands = None
             if self.max_drawdown > 0 and d in self.candidates and self.picks[d]:
                 top_n = int(self.p.top_n)
                 cands = self.candidates[d]
@@ -840,6 +978,8 @@ class SelectionStrategy(bt.Strategy):
                 closing.add(d)
         if self.target is None:
             return
+        cands_codes = self.target_cands
+        self.target_cands = None
         target = [self.by_name[c] for c in self.target]
         self.target = None
         # 刚提交卖出的持仓在成交前仍显示为持有：排除掉，否则会被当作落选再卖一次（变成空头）
@@ -856,6 +996,32 @@ class SelectionStrategy(bt.Strategy):
             else:
                 self.retry_sell.add(d)
                 self.log("sel.sell_blocked", name=d._name)
+
+        if self.p.allocation == "rank":
+            if not target and not cands_codes:
+                return
+            kept_items = [
+                {"name": d._name, "value": self.getposition(d).size * d.open[0],
+                 "price": d.open[0] * d.ratio[0], "can_buy": d.can_buy[0] > 0}
+                for d in target if d in held and d not in closing
+            ]
+            cand_items = [
+                {"name": d._name, "price": d.open[0] * d.ratio[0], "can_buy": d.can_buy[0] > 0}
+                for c in (cands_codes or ())
+                if (d := self.by_name.get(c)) is not None and d not in held and d not in closing
+            ]
+            total_val = self.broker.getvalue() + (self.new_cash if self.top_up else 0.0)
+            avail_cash = self.broker.getcash() + freed
+            orders, events = _plan_rank_buys(
+                total_val, avail_cash, self.p.position_pct, self.p.top_n, self.p.max_single_pct,
+                self.p.lot_size, self.p.cash_buffer, kept_items, cand_items, top_up=self.top_up,
+            )
+            for key, kwargs in events:
+                self.log(key, **kwargs)
+            for name, raw_shares, _ in orders:
+                d = self.by_name[name]
+                self.buy(data=d, size=raw_shares * d.ratio[0])
+            return
 
         if self.top_up:
             if target:                 # 空仓月份、大盘空仓：追加的钱留作现金，恢复持仓时一起买
@@ -996,8 +1162,10 @@ def run_selection(panel, spec: dict, broker: BrokerConfig | None = None, schedul
             return _flat_result(panel, broker, start, schedule)
         raise ValueError("no rebalance date had enough eligible stocks / 没有任何调仓日有足够的可选股票")
     top_n = int(spec["top_n"])
-    codes = sorted({c for p in schedule.picks.values() for c in p}
-                   | {c for items in (getattr(schedule, "candidates", None) or {}).values() for c, _ in items[:top_n]})
+    alloc_mode = allocation_mode(spec)
+    cand_codes = {c for items in (getattr(schedule, "candidates", None) or {}).values()
+                  for c, _ in (items if alloc_mode == "rank" else items[:top_n])}
+    codes = sorted({c for p in schedule.picks.values() for c in p} | cand_codes)
     cash_div = spec.get("dividend") == "cash"
     div_codes = {c for c in codes if c in panel.div_codes} if cash_div else set()
     flows = contribution_on_days(panel.calendar, broker, start)
@@ -1020,6 +1188,7 @@ def run_selection(panel, spec: dict, broker: BrokerConfig | None = None, schedul
     max_dd = drawdown_stop_threshold(spec)
     rec_hit = drawdown_recovery_hit(panel, spec) if max_dd > 0 else None
     cerebro.addstrategy(SelectionStrategy, schedule=schedule, position_pct=spec.get("position_pct", 95),
+                        allocation=alloc_mode, max_single_pct=max_single_pct_of(spec), keep_n=keep_top_n(spec),
                         lot_size=getattr(panel, "lot_size", 100), exit_next=_exit_next(panel, next_days),
                         dividends=_dividend_events(panel, div_codes) if cash_div else None,
                         contributions={pd.Timestamp(d): float(a) for d, a in flows.items()} or None,
@@ -1100,7 +1269,7 @@ def _selection_positions(strat) -> list[dict]:
 
 def _selection_pending(strat, next_cash: float = 0.0) -> list[dict]:
     """
-    最后一天收盘后要在下一个开盘执行的交易：卖出落选（及此前卖不出的）持仓，等额买入新入选的股票（定投时含对留存持仓补仓）。
+    最后一天收盘后要在下一个开盘执行的交易：卖出落选（及此前卖不出的）持仓，按分配模式买入（定投时含对留存持仓补仓）。
     买入股数按最新收盘价估算，实际以开盘价计算（与回测一致）。
     """
     held = {d for d in strat.datas if strat.getposition(d).size > 0}
@@ -1123,6 +1292,32 @@ def _selection_pending(strat, next_cash: float = 0.0) -> list[dict]:
         freed += strat.getposition(d).size * d.close[0]
         out.append({"symbol": d._name, "side": "sell", "size": shares(d),
                     "ref_price": float(d.close[0] * d.ratio[0]), "reason": (reason_key, {})})
+    if getattr(strat.p, "allocation", "equal") == "rank":
+        cands_codes = getattr(strat, "target_cands", None)
+        if not target and not cands_codes:
+            return out
+        kept_items = [
+            {"name": d._name, "value": strat.getposition(d).size * d.close[0],
+             "price": d.close[0] * d.ratio[0], "can_buy": True}
+            for d in target if d in held and d not in strat.retry_sell and d not in exiting
+        ]
+        cand_items = [
+            {"name": d._name, "price": d.close[0] * d.ratio[0], "can_buy": True}
+            for c in (cands_codes or ())
+            if (d := strat.by_name.get(c)) is not None and d not in held and c not in strat.p.exit_next
+        ]
+        is_top_up = getattr(strat, "top_up", False)
+        cash_added = next_cash if is_top_up else 0.0
+        total_val = strat.broker.getvalue() + cash_added
+        avail_cash = strat.broker.getcash() + cash_added + freed
+        orders, _ = _plan_rank_buys(
+            total_val, avail_cash, strat.p.position_pct, strat.p.top_n, strat.p.max_single_pct,
+            strat.p.lot_size, strat.p.cash_buffer, kept_items, cand_items, top_up=is_top_up,
+        )
+        for name, raw_shares, price in orders:
+            out.append({"symbol": name, "side": "buy", "size": float(raw_shares),
+                        "ref_price": float(price), "reason": ("sel.reason_picked", {})})
+        return out
     if not target:                     # 空仓月份、大盘空仓：只卖不买
         return out
     if getattr(strat, "top_up", False):

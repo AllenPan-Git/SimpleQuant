@@ -48,6 +48,8 @@ def sp_state() -> dict:
     })
     sp.setdefault("cf_ai", {"text": "", "base": False, "result": None})
     sp.setdefault("keep_n", None)                   # 调仓缓冲区：保留前 M 名（None = 不设）
+    sp.setdefault("allocation", "equal")
+    sp.setdefault("max_single_pct", None)
     sp.setdefault("market", empty_market())         # 大盘条件（界面里的条件带 _id）
     sp.setdefault("dd_stop", 0)                     # 净值回撤停手阈值（%）
     # 可转债的选股条件（价格上限等；None = 不限）；旧版保存的界面状态里没有这两项

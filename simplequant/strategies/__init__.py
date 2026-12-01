@@ -73,7 +73,8 @@ def describe_selection(spec: dict, lang: str = "zh") -> str:
                                                      for k, v in cfg.items() if k != "model")
         facs = f"{names}（{how}）" if lang == "zh" else f"{names} ({how})"
     from ..stocks.selection import (keep_top_n, uses_buffer, uses_drawdown_stop, drawdown_stop_threshold,
-                                    industry_filter_of, industry_short, uses_risk_exempt_fin, active_factor_filters)
+                                    industry_filter_of, industry_short, uses_risk_exempt_fin, active_factor_filters,
+                                    allocation_mode, effective_max_single_pct, max_single_pct_of)
     neutral = [tr(f"sel.neutral_{k}", lang) for k, v in (spec.get("neutralize") or {}).items() if v]
     top_text = tr("sel.top_n", lang, n=spec["top_n"]) + (
         tr("sel.keep_n", lang, m=keep_top_n(spec)) if uses_buffer(spec) else "")
@@ -134,6 +135,11 @@ def describe_selection(spec: dict, lang: str = "zh") -> str:
         text += f"\n【{tr('sel.filters', lang)}】" + sep.join(items)
     if spec.get("dividend") == "cash":
         text += " · " + tr("sel.div_cash", lang)
+    if allocation_mode(spec) == "rank":
+        max_single_pct = max_single_pct_of(spec)
+        cap = effective_max_single_pct(spec.get("position_pct", 95), spec["top_n"], max_single_pct)
+        key = "sel.alloc_rank_auto" if max_single_pct is None else "sel.alloc_rank"
+        text += f"\n【{tr('sel.alloc_title', lang)}】" + tr(key, lang, cap=cap)
     return text
 
 

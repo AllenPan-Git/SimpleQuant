@@ -5,6 +5,22 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.10.0（2026-12-01）
+
+### 更新内容
+- 新增：多因子选股与可转债资金分配支持「排名优先」模式与单只仓位上限设置——按排名依次各买一手，遇到资金不足或仓位限制时自动顺延下一名，再用剩余资金向等权目标补足，缓解小资金账户因高价标的凑不够一手导致的闲置资金问题
+- 改进：择时规则策略在触发买入、卖出及按信号分批加仓时，运行日志与模拟盘「待执行信号」明确显示具体命中的买卖条件，便于复盘
+- 修复：可转债条款随列表批量获取，避免模拟账户更新时因大量逐只请求触发东财访问暂停。可转债更新失败提示涵盖条款和日线
+- 修复：补齐安装版新浪行情解码所需的 V8 运行文件，避免可转债日线下载失败。东方财富行情与数据中心分别暂停访问，避免行情接口连接失败时连带跳过可转债价值数据
+- 修复：带时区的日线行情在绘制预览和回测图表时可能出现 JSON 序列化错误，导致图表无法显示
+
+### Changes
+- Added: rank-priority capital allocation and single-position cap settings for stock selection and convertible bonds — buys one lot per eligible candidate in rank order, skips candidates blocked by cash or cap limits, and allocates remaining cash toward equal-weight targets
+- Improved: timing rule strategies now record the exact matched buy/sell conditions in execution logs and paper-trading pending signals for entries, exits, and signal-triggered scale-ins
+- Convertible-bond terms are fetched with the bond list to avoid hundreds of individual requests during paper-account updates. Error messages now cover both terms and daily prices
+- Fixed missing V8 runtime files for Sina Finance daily bars in packaged builds. Eastmoney quotes and Data Center requests now use separate cooldowns so quote failures do not skip convertible-bond valuation data
+- Fixed a JSON serialization error that could prevent previews and backtest charts from displaying daily market data with timezone-aware timestamps
+
 ## 3.9.4（2026-11-30）
 
 ### 更新内容

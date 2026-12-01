@@ -193,6 +193,23 @@ async def test_data_import_csv_from_path(user: User, lib_dir, tmp_path):
     assert [m.name for m in metas] == ["demo"] and metas[0].rows == 60
 
 
+async def test_data_preview_serializes_csv_timestamps_with_timezone(user: User, lib_dir, tmp_path):
+    from nicegui import json as nicegui_json
+    from ui.shared import import_csv
+
+    file = tmp_path / "timezone_1d.csv"
+    prices = make_prices(n=20).tz_localize("Asia/Shanghai")
+    prices.reset_index().to_csv(file, index=False)
+    import_csv([file], None, "timezone")
+
+    await user.open("/data")
+    user.find(marker="data_lib_preview").elements.pop().set_value(True)
+    await user.should_see(kind=ui.plotly, retries=30)
+    chart = user.find(kind=ui.plotly).elements.pop()
+    options = nicegui_json.loads(nicegui_json.dumps(chart.props["options"]))
+    assert options["data"][0]["x"][0] == prices.index[0].isoformat()
+
+
 async def test_data_download_uses_selected_options(user: User, lib_dir, monkeypatch):
     calls = []
 

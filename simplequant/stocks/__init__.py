@@ -7,6 +7,7 @@ from .factors import (FACTORS, GROUPS, compute, preprocess, composite, factor_zs
 from . import custom_factors
 from .research import analyze, FactorReport, sample_dates
 from .selection import (build_schedule, run_selection, rebalance_dates, rebalance_horizon, REBALANCE, WEIGHTING,
-                        DIVIDEND, DEFAULT_FILTERS, SelectionResult)
+                        DIVIDEND, DEFAULT_FILTERS, SelectionResult, ALLOCATION, allocation_mode,
+                        effective_max_single_pct)
 
 custom_factors.load_all()          # 用户保存的自定义因子登记进 FACTORS

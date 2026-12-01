@@ -1,4 +1,5 @@
 import io
+import json
 
 import pandas as pd
 import pytest
@@ -7,6 +8,8 @@ from conftest import make_prices
 from simplequant.data import normalize, snapshot_to_bars, resample_bars, library
 from simplequant.data.base import exchange_prefix
 from simplequant.data.csv_src import CSVSource
+from simplequant.engine import BrokerConfig, run_backtest
+from simplequant.i18n import render
 from simplequant.rules import validate, describe_rule, make_ind
 from simplequant import strategies
 
@@ -436,6 +439,60 @@ def test_describe_rule():
     text = describe_rule(rule)
     assert "MACD(12,26,9)·DIF 上穿 MACD(12,26,9)·DEA" in text
     assert "仓位】80%" in text
+
+
+def _close_condition(op, threshold):
+    return {"left": make_ind("close"), "op": op, "right": {"value": threshold}}
+
+
+def _run_rule_logs(close, buy, **rule):
+    prices = pd.DataFrame({column: close for column in ("open", "high", "low", "close")},
+                          index=pd.bdate_range("2024-01-02", periods=len(close)))
+    prices["volume"] = 1e6
+    spec = {"kind": "rule", "rule": {"buy": buy, "position_pct": 80, **rule}}
+    return run_backtest({"asset": prices}, *strategies.resolve(spec), broker=BrokerConfig(price_limit=False))
+
+
+@pytest.mark.parametrize("second_threshold,zh,en", [
+    (11, "收盘价 大于 9", "Close > 9"),
+    (8, "收盘价 大于 9；收盘价 大于 8", "Close > 9; Close > 8"),
+])
+def test_rule_any_buy_log_lists_only_matched_conditions(second_threshold, zh, en):
+    buy = {"logic": "any", "conditions": [_close_condition(">", 9), _close_condition(">", second_threshold)]}
+    result = _run_rule_logs([10.0, 10.0, 10.0], buy)
+    [(key, kwargs)] = [(key, kwargs) for _, key, kwargs in result.logs if key == "log.buy"]
+    assert render(key, kwargs, lang="zh").endswith(f"满足买入规则：{zh}")
+    assert render(key, kwargs, lang="en").endswith(f"buy rule met: {en}")
+
+
+def test_rule_all_sell_log_lists_every_condition():
+    buy = {"conditions": [_close_condition(">", 9)]}
+    sell = {"logic": "all", "conditions": [_close_condition("<", 9), _close_condition("<", 8)]}
+    result = _run_rule_logs([10.0, 8.5, 7.0, 7.0], buy, sell=sell)
+    [(when, key, kwargs)] = [log for log in result.logs if log[1] == "log.sell"]
+    assert when == pd.Timestamp("2024-01-04")
+    assert render(key, kwargs, lang="zh").endswith("满足卖出规则：收盘价 小于 9 并且 收盘价 小于 8")
+    assert render(key, kwargs, lang="en").endswith("sell rule met: Close < 9 AND Close < 8")
+
+
+def test_rule_signal_add_log_and_pending_reason_round_trip():
+    from simplequant.paper.runner import _reason
+
+    buy = {"logic": "any", "conditions": [_close_condition("<", 11), _close_condition(">", 11)]}
+    result = _run_rule_logs([10.0, 11.0, 12.0], buy, scale={"adds": 1, "when": "signal"})
+    [_, (key, kwargs)] = [(key, kwargs) for _, key, kwargs in result.logs if key == "log.buy"]
+    [pending] = result.pending
+    saved_reason = json.loads(json.dumps(_reason(pending["reason"])))
+    for lang, expected in (("zh", "分批建仓，第 1 次加仓（触发条件：收盘价 大于 11）"),
+                           ("en", "scale in, add #1 (triggered: Close > 11)")):
+        assert render(key, kwargs, lang=lang).endswith(expected)
+        assert render(*saved_reason, lang=lang) == expected
+
+
+def test_legacy_rule_reasons_still_render():
+    assert render("reason.rule_buy", {}, lang="zh") == "满足买入规则"
+    assert render("reason.rule_sell", {}, lang="en") == "sell rule met"
+    assert render("reason.rule_add", {"k": 1}, lang="zh") == "分批建仓，第 1 次加仓"
 
 
 def test_strategy_store(tmp_path):

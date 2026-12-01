@@ -193,7 +193,7 @@ def error_location(exc: BaseException) -> str:
     - 最深一层是到处都在用的界面小构件（SHARED_MODULES，如 gui.widgets.notice）：后面加上调用它的那一层，
       写成「gui.widgets.notice:58.from.gui.pages.selection.data_tab.download:121」
     - 调用栈里没有本项目代码（错在库的后台任务里）：记最深一层第三方库（如 nicegui.….backup:45），
-      全是标准库时记最深一层；之前一律是 unknown"""
+      全是标准库时记最深一层；NiceGUI 的通用 JSON 序列化错误额外记调用它的 NiceGUI 函数"""
     ours, libs, last = [], [], None
     for frame, line in traceback.walk_tb(exc.__traceback__):
         mod = frame.f_globals.get("__name__", "") or ""
@@ -205,14 +205,19 @@ def error_location(exc: BaseException) -> str:
         if top in OUR_PACKAGES:
             ours.append((mod, last))
         elif top not in sys.stdlib_module_names:
-            libs.append(last)
+            libs.append((mod, last))
     if ours:
         mod, loc = ours[-1]
         callers = [x for m, x in ours[:-1] if m not in SHARED_MODULES]
         if mod in SHARED_MODULES and callers and LOC_RE.match(f"{loc}.from.{callers[-1]}"):   # 太长时只留构件本身
             loc = f"{loc}.from.{callers[-1]}"
     else:
-        loc = libs[-1] if libs else last
+        loc = libs[-1][1] if libs else last
+        if loc and loc.startswith("nicegui.json.orjson_wrapper.dumps:"):
+            caller = next((frame for mod, frame in reversed(libs[:-1])
+                           if mod.startswith("nicegui.") and not mod.startswith("nicegui.json.")), None)
+            if caller and LOC_RE.match(f"{loc}.from.{caller}"):
+                loc = f"{loc}.from.{caller}"
     return loc if loc and LOC_RE.match(loc) else "unknown"
 
 

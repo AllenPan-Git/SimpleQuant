@@ -146,6 +146,9 @@ def _check_refresh_errors(errors, label: str, total: int | None = None) -> None:
     limit = min(total, max(10, int(total * 0.2))) if total else 20
     if n >= limit:
         code, msg = next(iter(errors.items()))
+        if label == "cb":
+            raise RuntimeError(f"Convertible bond data update failed for {n} symbols (first: {code}: {msg}) / "
+                               f"可转债数据更新失败（{n} 只，首条：{code}: {msg}）")
         raise RuntimeError(
             f"{label} daily data update failed for {n} symbols (first: {code}: {msg}) / "
             f"{label} 日线更新失败（{n} 只，首条：{code}: {msg}）"

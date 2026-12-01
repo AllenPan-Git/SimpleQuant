@@ -8,7 +8,8 @@ import operator
 
 import backtrader as bt
 
-from ..rules.schema import BARS_PER_YEAR, CROSS_OPS, INDICATORS, default_line, validate
+from ..i18n import L, tr
+from ..rules.schema import BARS_PER_YEAR, CROSS_OPS, INDICATORS, default_line, describe_condition, validate
 from .factors import KDJ, OBV, EquityRiskPremium, Percentile
 from .templates import _PerAsset
 
@@ -110,6 +111,11 @@ class RuleStrategy(_PerAsset):
         self._adds, self._ref = {}, {}   # 分批建仓：已加仓次数、上次买入时的收盘价
         self.checks = {d: {side: [self._compile(d, c) for c in (rule.get(side) or {}).get("conditions", [])]
                            for side in ("buy", "sell")} for d in self.datas}
+        self._cond_labels = {
+            side: [(describe_condition(c, "zh"), describe_condition(c, "en"))
+                   for c in (rule.get(side) or {}).get("conditions", [])]
+            for side in ("buy", "sell")
+        }
 
     def _line(self, d, spec):
         key = (id(d), json.dumps(spec, sort_keys=True))
@@ -162,12 +168,26 @@ class RuleStrategy(_PerAsset):
             return all(len(d) > k and at(k) for k in range(days))
         return check
 
-    def _hit(self, d, side) -> bool:
+    def _matched_detail(self, d, side) -> dict | None:
         checks = self.checks[d][side]
         if not checks:
-            return False
-        results = (c() for c in checks)
-        return all(results) if (self.rule.get(side) or {}).get("logic", "all") == "all" else any(results)
+            return None
+        labels = self._cond_labels[side]
+        logic = (self.rule.get(side) or {}).get("logic", "all")
+        if logic == "all":
+            if not all(check() for check in checks):
+                return None
+            zh_joiner, en_joiner = tr("rule.and", "zh"), tr("rule.and", "en")
+        else:
+            matched = [i for i, check in enumerate(checks) if check()]
+            if not matched:
+                return None
+            labels = [labels[i] for i in matched]
+            zh_joiner, en_joiner = "；", "; "
+        return L(zh_joiner.join(zh for zh, _ in labels), en_joiner.join(en for _, en in labels))
+
+    def _hit(self, d, side) -> bool:
+        return self._matched_detail(d, side) is not None
 
     # ---------- 交互式策略图用：规则里实际用到的线 ----------
     OVERLAY = {"sma", "ema", "boll", "highest", "lowest"}        # 与价格同一刻度，叠加在 K 线上
@@ -199,24 +219,38 @@ class RuleStrategy(_PerAsset):
         scale, cooldown = self.rule.get("scale"), int(self.rule.get("cooldown", 0))
         parts = scale["adds"] + 1 if scale else 1
         for d in self.datas:
-            holding = self.getposition(d).size > 0
-            if not holding:
+            if self.getposition(d).size <= 0:
                 if cooldown and len(d) - self._sold_at.get(d, -10 ** 9) <= cooldown:
                     continue
-                if self._hit(d, "buy") and \
-                        self.order_target_pct(d, self.slot_pct / parts, ("reason.rule_buy", {})) is not None:
+                detail = self._matched_detail(d, "buy")
+                if detail is not None and self.order_target_pct(
+                    d, self.slot_pct / parts, ("reason.rule_buy_detail", {"detail": detail})
+                ) is not None:
                     self._adds[d], self._ref[d] = 0, d.close[0]
-            elif self._hit(d, "sell"):
-                if self.order_target_pct(d, 0, ("reason.rule_sell", {})) is not None:
+                continue
+
+            detail = self._matched_detail(d, "sell")
+            if detail is not None:
+                if self.order_target_pct(d, 0, ("reason.rule_sell_detail", {"detail": detail})) is not None:
                     self._sold_at[d] = len(d)
-            elif scale and d in self._ref and self._adds[d] < scale["adds"] and self._add_due(d, scale):
-                k = self._adds[d] + 1
-                if self.order_add_pct(d, self.slot_pct / parts, ("reason.rule_add", {"k": k})) is not None:
-                    self._adds[d], self._ref[d] = k, d.close[0]
+                continue
+
+            if not scale or d not in self._ref or self._adds[d] >= scale["adds"]:
+                continue
+            k = self._adds[d] + 1
+            if scale["when"] == "signal":
+                detail = self._matched_detail(d, "buy")
+                if detail is None:
+                    continue
+                reason = ("reason.rule_add_detail", {"k": k, "detail": detail})
+            elif self._add_due(d, scale):
+                reason = ("reason.rule_add", {"k": k})
+            else:
+                continue
+            if self.order_add_pct(d, self.slot_pct / parts, reason) is not None:
+                self._adds[d], self._ref[d] = k, d.close[0]
 
     def _add_due(self, d, scale) -> bool:
         when, ref = scale["when"], self._ref[d]
-        if when == "signal":
-            return self._hit(d, "buy")
         pct = float(scale["pct"]) / 100
         return d.close[0] >= ref * (1 + pct) if when == "gain" else d.close[0] <= ref * (1 - pct)

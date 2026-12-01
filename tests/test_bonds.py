@@ -258,6 +258,39 @@ def test_store_update_flow(tmp_path):
     assert len(st.load("113100")) == len(days)
 
 
+def test_update_all_uses_paginated_bond_report_for_terms(tmp_path, monkeypatch):
+    from simplequant.bonds import store as S
+
+    calls = []
+
+    class Response:
+        def __init__(self, page):
+            self.page = page
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            row = dict.fromkeys(S.INFO_FIELDS)
+            row.update(SECURITY_CODE=f"11300{self.page}", SECURITY_SHORT_NAME="正股",
+                       EXECUTE_REASON_SH=4 if self.page == 2 else None)
+            return {"result": {"pages": 2, "data": [row]}}
+
+    def get(url, *, params, timeout):
+        assert url == S.EM_REPORT_URL
+        calls.append(params["pageNumber"])
+        return Response(params["pageNumber"])
+
+    monkeypatch.setattr("requests.get", get)
+    st = CBStore(tmp_path / "cb", fetchers={"index": lambda *_: _idx(pd.bdate_range("2024-01-01", periods=2))})
+    monkeypatch.setattr(st, "update", lambda *_, **__: {})
+
+    assert st.update_all("2024-01-01", "2024-01-02") == {}
+    assert calls == [1, 2]
+    assert st.load_list()["stock_name"].tolist() == ["正股", "正股"]
+    assert st.load_info()["redeem_reason"].to_dict() == {"113001": "", "113002": "4"}
+
+
 # ---------------- 指数：中证官网缺最近几天时用备用来源补 ----------------
 def _idx(days, close=400.0):
     return pd.DataFrame({"open": close - 1, "close": close}, index=pd.DatetimeIndex(days, name="date"))
@@ -409,3 +442,24 @@ def test_update_uses_batch_values_for_recent_incremental(tmp_path):
     df = st.load("113001")
     assert df.index[-1] == pd.Timestamp("2023-06-30")
     assert df.loc["2023-06-30", "conv_value"] == pytest.approx(88.0)
+
+
+def test_cb_value_request_ignores_eastmoney_quote_pause(monkeypatch):
+    from simplequant.bonds import store as S
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"result": {"data": [{"ZCODE": "113001", "FCLOSE": 106.5}], "pages": 1}}
+
+    def get(url, **kwargs):
+        assert url == S.EM_URL
+        return Response()
+
+    monkeypatch.setattr("requests.get", get)
+    S.net.pause("eastmoney", "行情接口连接中断")
+
+    assert S.fetch_values_since("2023-06-30")["113001"].iloc[0]["FCLOSE"] == 106.5
+    assert S.net.paused("eastmoney") is not None

@@ -40,9 +40,8 @@ datas = [
 for pkg in ("nicegui", "akshare", "mootdx", "plotly", "baostock"):
     datas += collect_data_files(pkg)
 
-# 新浪行情解码用的 V8 引擎（akshare → py_mini_racer）；打包后它在 _MEIPASS 根目录找
-# mini_racer.dll / libmini_racer.glibc.so / libmini_racer.dylib / armlibmini_racer.dylib（Apple 芯片，来自 akracer）
-# 只带本平台用的那一个（与 py_mini_racer._get_lib_path 的选择规则一致）
+# 新浪行情解码用的 V8 引擎（AKShare → py_mini_racer）。
+# 带 ICU 数据的版本从 _MEIPASS/py_mini_racer 加载库和 icudtl.dat；旧版从 _MEIPASS 根目录加载库。
 import platform
 import py_mini_racer
 _arm = platform.machine().lower() in ("arm64", "aarch64")
@@ -50,7 +49,11 @@ MINI_RACER = ("mini_racer.dll" if WINDOWS else
               ("armlib" if _arm else "lib") + "mini_racer" + (".dylib" if MACOS else ".glibc.so"))
 _mr = Path(py_mini_racer.__file__).parent
 print("py_mini_racer:", _mr, sorted(f.name for f in _mr.iterdir()))
-if (_mr / MINI_RACER).exists():
+if (_mr / "icudtl.dat").is_file():
+    datas.append((str(_mr / "icudtl.dat"), "py_mini_racer"))
+    binaries = [(str(f), "py_mini_racer") for f in _mr.iterdir()
+                if f.is_file() and f.suffix in (".dll", ".dylib", ".so")]
+elif (_mr / MINI_RACER).exists():
     binaries = [(str(_mr / MINI_RACER), ".")]
 else:
     # 其他版本的包（如新的 mini-racer）文件名不同、按自己目录查找：整个目录的非 .py 文件原样带上

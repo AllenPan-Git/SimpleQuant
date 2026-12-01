@@ -4,7 +4,7 @@
     python tools/smoke_test.py <可执行文件> [--screenshot 截图.png] [--ui tools/ui_walkthrough.py --ui-out 目录]
 
 1. 用临时数据目录启动桌面窗口版，等本机界面服务能打开首页，界面渲染一会儿后截图，确认进程还活着，再结束它
-2. 运行一次 --paper（没有模拟账户，应正常退出并写日志）
+2. 验证打包后的新浪行情解码引擎可用，再运行一次 --paper（没有模拟账户，应正常退出并写日志）
 3. 给了 --ui 时：再启动一次，由程序在窗口里自动走一遍界面测试（gui/uitest.py），截图和 result.json 写到 --ui-out；
    有 FAIL 的步骤则失败（依赖网络的步骤只记 WARN）
 Linux 上要在有显示的环境里运行（Actions 里用 xvfb-run）。
@@ -104,6 +104,19 @@ def main():
         for f in (data / "stdout.log", app_log):
             if f.exists() and f.stat().st_size:
                 print(f"----- {f.name} -----\n{f.read_text(encoding='utf-8', errors='replace')[-4000:]}")
+
+    probe = data / "check_sina_decoder.py"
+    probe.write_text(
+        "from py_mini_racer import MiniRacer\n"
+        "assert MiniRacer().eval('2 + 2') == 4\n",
+        encoding="utf-8",
+    )
+    r = subprocess.run([args.exe, "--run-script", str(probe)], env=env, timeout=60)
+    probe_log = probe.with_suffix(".log")
+    if r.returncode != 0 or not probe_log.exists():
+        detail = probe_log.read_text(encoding="utf-8") if probe_log.exists() else ""
+        raise SystemExit(f"新浪行情解码引擎加载失败（返回码 {r.returncode}）\n{detail}")
+    print("新浪行情解码引擎正常")
 
     r = subprocess.run([args.exe, "--paper"], env=env, timeout=300)
     daily = data / "data_cache" / "paper" / "daily.log"

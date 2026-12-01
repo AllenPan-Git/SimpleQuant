@@ -29,6 +29,7 @@ from ..paths import CACHE_DIR
 ROOT = CACHE_DIR / "cb"
 INDEX_CODE = "000832"            # 中证转债
 EM_URL = "https://datacenter-web.eastmoney.com/api/data/get"
+EM_REPORT_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 EM_TOKEN = "894050c76af8597a853f5b408b759f5d"
 VALUE_FIELDS = "DATE,FCLOSE,PUREBONDVALUE,SWAPVALUE,SWAPPRICE,SYFE"
 DAILY_COLUMNS = ["raw_open", "raw_high", "raw_low", "raw_close", "volume", "bond_value", "conv_value",
@@ -139,7 +140,7 @@ def process_info(raw: dict) -> dict:
     out["code"] = str(out["code"])
     term = pd.to_numeric(out["term_years"], errors="coerce")
     out["term_years"] = float(term) if pd.notna(term) else None        # 早年的转债有 2.4 年这样的期限
-    out["redeem_reason"] = str(out["redeem_reason"]) if out["redeem_reason"] is not None else ""
+    out["redeem_reason"] = str(out["redeem_reason"]) if pd.notna(out["redeem_reason"]) else ""
     for k in ("issue_size", "redeem_price", "init_conv_price"):
         out[k] = pd.to_numeric(out[k], errors="coerce")
     coupons = parse_coupons(out["coupon_text"])
@@ -154,13 +155,47 @@ def sina_symbol(code: str) -> str:
 
 
 # ---------------- 网络 ----------------
+def fetch_list_rows() -> pd.DataFrame:
+    """列表和单债基本信息使用同一份东财报表，每页同时取列表和条款所需字段。"""
+    import requests
+
+    fields = [*INFO_FIELDS, "SECURITY_SHORT_NAME"]
+    params = {"reportName": "RPT_BOND_CB_LIST", "columns": ",".join(fields),
+              "sortColumns": "SECURITY_CODE", "sortTypes": "1", "pageSize": "500",
+              "source": "WEB", "client": "WEB"}
+    rows = []
+    page = 1
+    while True:
+        def get():
+            response = requests.get(EM_REPORT_URL, params={**params, "pageNumber": page}, timeout=20)
+            response.raise_for_status()
+            return response.json()
+
+        result = net.call("eastmoney_datacenter", get, retries=3, wait=2.0).get("result") or {}
+        data = result.get("data")
+        if not data:
+            raise ValueError(f"Empty Eastmoney convertible bond report page {page} / 东方财富可转债报表第 {page} 页无数据")
+        rows.extend(data)
+        if page >= int(result["pages"]):
+            break
+        page += 1
+    raw = pd.DataFrame(rows, dtype=object)
+    missing = set(fields).difference(raw.columns)
+    if missing:
+        raise ValueError(f"Missing Eastmoney convertible bond report fields / 东方财富可转债报表缺少字段：{', '.join(sorted(missing))}")
+    return raw
+
+
 def fetch_list() -> pd.DataFrame:
-    import akshare as ak
-    raw = pd.DataFrame(with_retry(ak.bond_zh_cov, retries=4, wait=2.0))
+    return list_from_rows(fetch_list_rows())
+
+
+def list_from_rows(raw: pd.DataFrame) -> pd.DataFrame:
     df = pd.DataFrame({
-        "code": raw["债券代码"].astype(str), "name": raw["债券简称"], "stock_code": raw["正股代码"].astype(str),
-        "stock_name": raw["正股简称"], "listing_date": pd.to_datetime(raw["上市时间"], errors="coerce"),
-        "issue_size": pd.to_numeric(raw["发行规模"], errors="coerce"), "rating": raw["信用评级"],
+        "code": raw["SECURITY_CODE"].astype(str), "name": raw["SECURITY_NAME_ABBR"],
+        "stock_code": raw["CONVERT_STOCK_CODE"].astype(str), "stock_name": raw["SECURITY_SHORT_NAME"],
+        "listing_date": pd.to_datetime(raw["LISTING_DATE"], errors="coerce"),
+        "issue_size": pd.to_numeric(raw["ACTUAL_ISSUE_SCALE"], errors="coerce"), "rating": raw["RATING"],
     })
     return df[df["code"].str.match(r"^1[12]\d{4}$")].reset_index(drop=True)
 
@@ -186,7 +221,7 @@ def fetch_value(code: str, since: str | None = None) -> pd.DataFrame:
         r = requests.get(EM_URL, params=params, timeout=20)
         r.raise_for_status()
         return r.json()
-    js = net.call("eastmoney", get, retries=3, wait=2.0)
+    js = net.call("eastmoney_datacenter", get, retries=3, wait=2.0)
     data = (js.get("result") or {}).get("data") or []
     return pd.DataFrame(data, columns=VALUE_FIELDS.split(",")) if data else pd.DataFrame(columns=VALUE_FIELDS.split(","))
 
@@ -205,7 +240,7 @@ def fetch_values_since(since: str) -> dict[str, pd.DataFrame]:
             r = requests.get(EM_URL, params=p, timeout=20)
             r.raise_for_status()
             return r.json()
-        js = net.call("eastmoney", get, retries=3, wait=2.0)
+        js = net.call("eastmoney_datacenter", get, retries=3, wait=2.0)
         res = js.get("result") or {}
         data = res.get("data") or []
         if not data:
@@ -224,7 +259,8 @@ def fetch_values_since(since: str) -> dict[str, pd.DataFrame]:
 
 def fetch_info(code: str) -> dict:
     import akshare as ak
-    df = net.call("eastmoney", lambda: ak.bond_zh_cov_info(symbol=code, indicator="基本信息"), retries=3, wait=2.0)
+    df = net.call("eastmoney_datacenter", lambda: ak.bond_zh_cov_info(symbol=code, indicator="基本信息"),
+                  retries=3, wait=2.0)
     if df is None or not len(df):
         raise ValueError(f"no terms for {code} / 没有 {code} 的条款")
     return process_info(df.iloc[0].to_dict())
@@ -321,13 +357,14 @@ class CBStore:
         self.root = Path(root)
         # 测试只替换单债 value 时不自动走真实批量接口
         default_batch = fetch_values_since if not (fetchers and "value" in fetchers and "values_since" not in fetchers) else None
+        list_rows = None if fetchers and {"list", "info"}.intersection(fetchers) else fetch_list_rows
         self.f = {"list": fetch_list, "daily": fetch_daily, "value": fetch_value, "values_since": default_batch,
-                  "info": fetch_info, "index": fetch_index, **(fetchers or {})}
+                  "list_rows": list_rows, "info": fetch_info, "index": fetch_index, **(fetchers or {})}
         (self.root / "daily").mkdir(parents=True, exist_ok=True)
 
     # ---------- 列表与条款 ----------
-    def update_list(self) -> pd.DataFrame:
-        df = self.f["list"]()
+    def update_list(self, raw: pd.DataFrame | None = None) -> pd.DataFrame:
+        df = self.f["list"]() if raw is None else list_from_rows(raw)
         df.to_parquet(self.root / "list.parquet")
         return df
 
@@ -353,10 +390,10 @@ class CBStore:
         return info
 
     def update_info(self, codes: list[str], refresh_after: dt.date | None = None, workers: int = 4,
-                    progress=None) -> dict[str, str]:
+                    progress=None, raw: pd.DataFrame | None = None) -> dict[str, str]:
         """
         条款：新转债都下；已有的只更新还没退市的（转股价下修、强赎公告会变）。
-        refresh_after：已有记录且退市日早于这天的不再更新
+        raw：批量列表中包含的基本信息；单独更新条款时仍可逐只获取
         """
         have = self.load_info()
         today = pd.Timestamp(dt.date.today())
@@ -369,10 +406,13 @@ class CBStore:
             if pd.isna(delist) or delist >= today:
                 todo.append(c)
         rows, errors = {}, {}
+        by_code = raw.drop_duplicates("SECURITY_CODE").set_index("SECURITY_CODE", drop=False).to_dict("index") \
+            if raw is not None else None
 
         def one(c):
             try:
-                return c, self.f["info"](c), ""
+                info = self.f["info"](c) if by_code is None else process_info(by_code[c])
+                return c, info, ""
             except Exception as e:  # noqa: BLE001 - 单只失败不影响整体
                 return c, None, f"{type(e).__name__}: {e}"
         self._parallel(todo, one, lambda c, r: rows.__setitem__(c, r), errors, workers, progress)
@@ -439,7 +479,7 @@ class CBStore:
             try:
                 batch_values = self.f["values_since"](min(inc.values()))
             except Exception as e:  # noqa: BLE001 - 东财批量失败：已熔断时快速失败，否则回退单债请求
-                if isinstance(e, net.Paused) or net.paused("eastmoney"):
+                if isinstance(e, net.Paused) or net.paused("eastmoney_datacenter"):
                     batch_err = e
         empty_val = pd.DataFrame(columns=VALUE_FIELDS.split(","))
 
@@ -538,8 +578,9 @@ class CBStore:
             return (lambda i, n: progress(name, i, n)) if progress else None
         if progress:
             progress("list", 0, 1)
-        codes = sorted(self.update_list()["code"])
-        errors = self.update_info(codes, workers=workers + 1, progress=step("info"))
+        raw = self.f["list_rows"]() if self.f["list_rows"] else None
+        codes = sorted(self.update_list(raw)["code"])
+        errors = self.update_info(codes, workers=workers + 1, progress=step("info"), raw=raw)
         if progress:
             progress("index", 0, 1)
         self.update_index("2010-01-01", end)

@@ -145,6 +145,14 @@ def test_error_location_adds_caller_of_shared_widget():
     assert T.error_location(_raised(long)) == "gui.widgets.notice:2"
 
 
+def test_error_location_adds_nicegui_serialization_caller():
+    dumps = _run_as("nicegui.json.orjson_wrapper", "dumps", "raise TypeError('private value')")
+    encode = _run_as("socketio.packet", "encode", "dumps()", dumps=dumps)
+    send = _run_as("nicegui.outbox", "_emit", "encode()", encode=encode)
+    assert T.error_location(_raised(send)) == "nicegui.json.orjson_wrapper.dumps:2.from.nicegui.outbox._emit:2"
+    assert T.error_location(_raised(dumps)) == "nicegui.json.orjson_wrapper.dumps:2"
+
+
 def test_payload_matches_server_format(tele):
     T.count("btn:backtest")
     T.set_ui_info("en", "classic")

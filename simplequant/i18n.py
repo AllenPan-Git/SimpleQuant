@@ -22,10 +22,10 @@ def tr(key: str, lang: str = DEFAULT_LANG, **kw) -> str:
 
 
 def render(key: str, kw: dict | None = None, lang: str = DEFAULT_LANG) -> str:
-    """渲染结构化消息；参数值可以是嵌套的 (文本键, 参数) 元组，例如日志里的下单理由"""
+    """渲染结构化消息；参数值支持双语字典和嵌套的 (文本键, 参数) 元组"""
     if not key:
         return ""
-    args = {k: render(*v, lang=lang) if isinstance(v, tuple) else v for k, v in (kw or {}).items()}
+    args = {k: render(*v, lang=lang) if isinstance(v, tuple) else pick(v, lang) for k, v in (kw or {}).items()}
     return tr(key, lang, **args).strip()
 
 
@@ -116,10 +116,16 @@ TEXT = {
     "reason.rule_buy": L("满足买入规则", "buy rule met"),
     "reason.rule_sell": L("满足卖出规则", "sell rule met"),
     "reason.rule_add": L("分批建仓，第 {k} 次加仓", "scale in, add #{k}"),
+    "reason.rule_buy_detail": L("满足买入规则：{detail}", "buy rule met: {detail}"),
+    "reason.rule_sell_detail": L("满足卖出规则：{detail}", "sell rule met: {detail}"),
+    "reason.rule_add_detail": L("分批建仓，第 {k} 次加仓（触发条件：{detail}）", "scale in, add #{k} (triggered: {detail})"),
 
     # ---- 多因子选股 ----
     "m.turnover_annual": L("年化换手率", "Annual turnover"),
     "sel.kind": L("选股", "Stock selection"),
+    "sel.alloc_title": L("资金分配", "Allocation"),
+    "sel.alloc_rank": L("排名优先（单只上限 {cap:g}%）", "Rank priority (single cap {cap:g}%)"),
+    "sel.alloc_rank_auto": L("排名优先（单只上限自动 {cap:g}%）", "Rank priority (auto cap {cap:g}%)"),
     "sel.factors": L("因子", "Factors"),
     "sel.top_n": L("持有前 {n} 只", "hold top {n}"),
     "sel.keep_n": L("（保留前 {m} 名）", " (keep top {m})"),
@@ -145,6 +151,10 @@ TEXT = {
                          "{name} delisted before it could be sold (merger or voluntary); settled in cash at the last price {price}"),
     "sel.reason_retry": L("此前因停牌或跌停未能卖出，重新尝试", "retry: could not sell earlier (suspended or limit-down)"),
     "sel.buy_blocked": L("{name} 停牌或开盘涨停，无法买入，本期跳过", "{name} suspended or limit-up at open; skipped this period"),
+    "sel.rank_skip_cap": L("{name} 一手约 {cost:,.0f} 元，超过单只仓位上限（约 {cap:,.0f} 元），已顺延下一名",
+                           "{name} 1 lot (~{cost:,.0f}) exceeds single-position cap (~{cap:,.0f}); skipped to next rank"),
+    "sel.rank_skip_cash": L("{name} 一手约 {cost:,.0f} 元，剩余可用资金不足，已顺延下一名",
+                            "{name} 1 lot (~{cost:,.0f}) exceeds remaining cash; skipped to next rank"),
     "sel.sell_blocked": L("{name} 停牌或开盘跌停，无法卖出，此后每个交易日开盘重试",
                           "{name} suspended or limit-down at open; will retry at each open"),
     "sel.dividend": L("{name} 除权除息：持有 {shares} 股，现金分红 {cash} 元（税前），送转 {added} 股",

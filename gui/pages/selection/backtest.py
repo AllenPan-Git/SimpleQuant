@@ -17,11 +17,12 @@ from simplequant.engine import COST_PRESETS
 from simplequant.engine.credibility import check_backtest, check_ml, check_phase
 from simplequant.engine.phase import run_selection_phases, selection_cycle, phases
 from simplequant.stocks import UNIVERSES, FACTORS, REBALANCE, WEIGHTING, DIVIDEND, DEFAULT_FILTERS, run_selection
+from simplequant.stocks import ALLOCATION, allocation_mode, effective_max_single_pct
 from simplequant.stocks import universe as U, factors_for
 from simplequant.stocks import ml as ML
 from simplequant.stocks.selection import (ic_history_short, skip_months, needs_fin, needs_risk, needs_div_factors,
                                           needs_industry, industry_filter_of, active_factor_filters, FIN_EXEMPT_RISK,
-                                          MARKET_INDS)
+                                          MARKET_INDS, max_single_pct_of)
 from simplequant.stocks.panel import STOCK_FILTERS, RISK_FILTERS
 from simplequant.bonds.panel import CB_FILTERS, CB_DEFAULT_FILTERS
 from simplequant.system import open_folder
@@ -294,6 +295,9 @@ def _adv_rule_items(SP, kind: str, lg: str) -> list[str]:
         out.append(t("sp.adv_min_days", n=int(SP["min_list"])))
     if int(SP["pos"]) != POS_DEFAULT:
         out.append(t("sp.adv_pos", v=int(SP["pos"])))
+    if SP.get("allocation") == "rank":
+        cap = max_single_pct_of(SP)
+        out.append(t("sp.adv_alloc_rank_cap", cap=cap) if cap is not None else t("sp.adv_alloc_rank"))
     if kind == "stock" and SP.get("dividend", "reinvest") != d["dividend"]:
         out.append(t("sp.adv_dividend_cash"))
     return out
@@ -337,6 +341,12 @@ def current_spec(SP) -> dict:
         filters["factor_filters"] = ffs
     top_n = int(SP["top_n"])
     keep_n = int(SP["keep_n"]) if SP.get("keep_n") not in (None, "", 0) else 0
+    allocation = {}
+    if SP.get("allocation") == "rank":
+        allocation["allocation"] = "rank"
+        cap = max_single_pct_of(SP)
+        if cap is not None:
+            allocation["max_single_pct"] = cap
     return {"kind": "selection", "universe": SP["universe"],
             "factors": [dict(f) for f in SP["factors"]], "top_n": top_n,
             **({"keep_n": keep_n} if keep_n > top_n else {}),
@@ -346,6 +356,7 @@ def current_spec(SP) -> dict:
             **({"drawdown_stop": float(SP["dd_stop"])} if float(SP.get("dd_stop") or 0) > 0 else {}),
             "filters": filters,
             "position_pct": int(SP["pos"]), "weighting": SP["weighting"], "ic_lookback": int(SP["lookback"]),
+            **allocation,
             **({"ml": {"model": SP["ml_model"], "window": int(SP["ml_window"]), **SP["ml_params"][SP["ml_model"]]}}
                if SP["weighting"] == "ml" else {}),
             "neutralize": {"industry": bool(SP["ni"]), "size": bool(SP["ns"])},
@@ -387,6 +398,8 @@ def apply_spec(SP, spec: dict, name: str = ""):
         SP["risk_exempt_fin"] = bool(flt.get("risk_exempt_fin"))
         SP["factorf"] = ffs
     SP["pos"] = int(spec.get("position_pct", POS_DEFAULT))
+    SP["allocation"] = allocation_mode(spec)
+    SP["max_single_pct"] = max_single_pct_of(spec)
     SP["weighting"] = spec.get("weighting", "manual")
     SP["lookback"] = int(spec.get("ic_lookback", 252))
     if spec.get("weighting") == "ml" and spec.get("ml"):     # AI 生成的策略不带模型设置：沿用表单里的
@@ -633,7 +646,6 @@ def _backtest_form(SP, ctx, rebuild):
             if panel.kind == "cb":
                 ui.label(t("cb.coupon_note")).classes("sq-muted text-sm")
 
-            # 次要选项：保留前 M 名、空仓月份、最短上市天数、买入资金比例、分红处理
             rules_title = t("sp.holdings_settings" if panel.kind == "cb" else "sp.holdings_dividend_settings")
             rules_adv, rules_adv_update = advanced_box(SP, "rules_adv_open", "sp_advanced",
                                                        rules_title, _adv_rule_items(SP, panel.kind, lg))
@@ -671,6 +683,22 @@ def _backtest_form(SP, ctx, rebuild):
                                 .props("inline dense").mark("sp_dividend")
                             div_radio.tooltip(t("sp.dividend_help"))
                     div_row.set_visibility(panel.kind == "stock")
+                with ui.row().classes("w-full items-center gap-4"):
+                    with ui.column().classes("gap-0"):
+                        ui.label(t("sp.allocation")).classes("text-xs sq-muted").tooltip(t("sp.allocation_help"))
+                        ui.radio({k: p(v) for k, v in ALLOCATION.items()}, value=SP["allocation"],
+                                 on_change=lambda e: set_sp("allocation", e.value)) \
+                            .props("inline dense").tooltip(t("sp.allocation_help")).mark("sp_allocation")
+
+                    def on_max_single_pct(e):
+                        SP["max_single_pct"] = float(e.value) if e.value else None
+                        changed()
+
+                    max_single_pct_input = ui.number(
+                        t("sp.max_single_pct"), value=SP["max_single_pct"], min=0, max=100, step=0.1,
+                        on_change=on_max_single_pct,
+                    ).props("outlined dense clearable stack-label").classes("w-48") \
+                        .tooltip(t("sp.max_single_pct_help")).mark("sp_max_single_pct")
                 div_warn = ui.column()
 
         # ---- 大盘条件 ----
@@ -767,6 +795,10 @@ def _backtest_form(SP, ctx, rebuild):
     def changed():
         spec = current_spec(SP)
         preview.text = strategies.describe(spec, lg)
+        auto_cap = effective_max_single_pct(SP["pos"], SP["top_n"])
+        placeholder = t("sp.max_single_pct_auto", cap=auto_cap)
+        max_single_pct_input.props(f'placeholder="{placeholder}"')
+        max_single_pct_input.set_visibility(SP["allocation"] == "rank")
         ff_list = SP.get("cb_factorf" if panel.kind == "cb" else "factorf") or []
         valid_ff = not any(_ff_error(ff) for ff in ff_list)
         has = bool(SP["factors"]) and valid_ff

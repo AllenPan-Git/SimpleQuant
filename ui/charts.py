@@ -42,7 +42,12 @@ def _intraday(index: pd.DatetimeIndex) -> bool:
 def _x(times, intraday: bool):
     """分钟线用"类别轴"（去掉午休、夜间、节假日空白），横坐标转成易读的文字"""
     times = pd.DatetimeIndex(times)
-    return times.strftime("%Y-%m-%d %H:%M") if intraday else times
+    if intraday:
+        return times.strftime("%Y-%m-%d %H:%M")
+    if times.tz is not None:
+        # Plotly 会将带时区的索引转为 Timestamp 对象，而 NiceGUI 无法序列化这些对象。
+        return [time.isoformat() if pd.notna(time) else None for time in times]
+    return times
 
 
 def _gapless(fig, index: pd.DatetimeIndex, intraday: bool):

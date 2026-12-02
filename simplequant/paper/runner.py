@@ -219,12 +219,12 @@ def load_selection_panel(acc: PaperAccount, store):
     """
     from ..stocks import universe
     idx = universe.load_benchmark(acc.universe, store)
-    start = max(idx.index[0], _panel_since(acc))
-    panel = universe.build(acc.universe, start.date().isoformat(), idx.index[-1].date().isoformat(), store)
+    start = max(idx.index[0], _panel_since(acc)).date().isoformat()
+    panel = universe.build(acc.universe, start, idx.index[-1].date().isoformat(), store, spec=acc.spec)
     has_bar = panel.tradable.any(axis=1)
     if len(has_bar) and not bool(has_bar.iloc[-1]) and bool(has_bar.any()):
         last_ok = has_bar[has_bar].index[-1]
-        panel = universe.build(acc.universe, start.date().isoformat(), last_ok.date().isoformat(), store)
+        panel = universe.build(acc.universe, start, last_ok.date().isoformat(), store, spec=acc.spec)
     return panel
 
 

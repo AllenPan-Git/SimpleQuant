@@ -238,7 +238,7 @@ def _data_tab(SP, ctx, reload_all, universe: str | None = None):
         btn = ui.button(t("sp.download"), icon="download", on_click=download).props("unelevated no-caps") \
             .classes("self-start").mark("sp_download")
 
-    _pack_section(SP, st, "stocks", _reload, default_open=(ctx.lo is None))
+    _pack_section(SP, st, "stocks", _reload)
 
 
 def _pack_section(SP, st, pack_name: str, reload_all, default_open: bool = False):
@@ -453,7 +453,7 @@ def _cb_data_tab(SP, ctx, reload_all):
         btn = ui.button(t("sp.download"), icon="download", on_click=download).props("unelevated no-caps") \
             .classes("self-start").mark("cb_download")
 
-    _pack_section(SP, st, "cb", _reload, default_open=(ctx.lo is None))
+    _pack_section(SP, st, "cb", _reload)
 
     with ui.expansion(t("cb.rules"), icon="rule").classes("w-full q-card") as rules_exp:
         rules_box = ui.column().classes("w-full")

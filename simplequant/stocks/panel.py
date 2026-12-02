@@ -222,7 +222,8 @@ def exit_frame(exit_dates: dict, calendar: pd.DatetimeIndex, codes: list[str]) -
     return out
 
 
-def build_panel(store: StockStore, universe: str, start: str, end: str, codes: list[str] | None = None) -> Panel:
+def build_panel(store: StockStore, universe: str, start: str, end: str, codes: list[str] | None = None, *,
+                fin: bool = True, risk: bool = True, div: bool = True) -> Panel:
     """codes：只放这些股票（不必是成分股，member 为 False），用股票池的交易日历和基准；持仓诊断用"""
     uni = store.load_universe(universe)
     bench = store.load_index(UNIVERSES[universe]["index"])
@@ -272,9 +273,9 @@ def build_panel(store: StockStore, universe: str, start: str, end: str, codes: l
         if "退" in str(name) and c not in delist and tradable[c].any():
             ends[c] = tradable.index[tradable[c].values][-1]
     can_buy &= ~exit_df
-    has_fin = add_fundamentals(frames, store, codes, calendar)
-    has_risk = add_risk(frames, store, codes, calendar)
-    div_codes, div_patched = add_dividends(frames, store, codes, calendar, is_st)
+    has_fin = fin and add_fundamentals(frames, store, codes, calendar)
+    has_risk = risk and add_risk(frames, store, codes, calendar)
+    div_codes, div_patched = add_dividends(frames, store, codes, calendar, is_st) if div else (frozenset(), None)
     return Panel(fields=frames, member=membership(uni, calendar, codes), tradable=tradable, is_st=is_st,
                  listed_days=listed_days, can_buy=can_buy, can_sell=can_sell,
                  benchmark=bench.loc[calendar, "close"] if tr is None else tr, names=names,

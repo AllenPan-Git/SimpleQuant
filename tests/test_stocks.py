@@ -442,6 +442,33 @@ def test_store_incremental_update_and_panel(tmp_path):
     assert not build_panel(st, "hs300", "2024-01-01", "2024-03-29").bench_total_return
 
 
+@pytest.mark.parametrize(("spec", "expected"), [
+    (None, {"fin", "risk", "div"}),
+    ({"factors": [{"key": "ret20"}]}, set()),
+    ({"neutralize": {"size": True}}, {"fin"}),
+    ({"filters": {"max_debt_ratio": 50}}, {"risk"}),
+    ({"filters": {"factor_filters": [{"key": "dy", "min": 1}]}}, {"div"}),
+    ({"factors": [{"key": "roe"}], "dividend": "cash"}, {"fin", "div"}),
+    ({"filters": {"factor_filters": [{"key": "u_12345678", "min": 0}]}}, {"fin", "risk", "div"}),
+])
+def test_stock_panel_loads_only_required_data(tmp_path, monkeypatch, spec, expected):
+    from unittest.mock import Mock
+    from simplequant.stocks import universe
+
+    st = StockStore(tmp_path)
+    code, bars, _ = fake_fetcher("sh.600000", "2024-01-02", "2024-01-31")
+    bars.to_parquet(st.root / "daily" / f"{code}.parquet")
+    bars[["close"]].to_parquet(st.root / "index" / "sh.000300.parquet")
+    pd.DataFrame({"date": [bars.index[0]], "code": [code], "name": ["A"]}).to_parquet(
+        st.root / "universe" / "hs300.parquet")
+    checks = {name: Mock(return_value=False) for name in ("fin", "risk", "div")}
+    for name, check in checks.items():
+        monkeypatch.setattr(st, f"has_{name}", check)
+    panel = universe.build("hs300", "2024-01-02", "2024-01-31", st, spec=spec)
+    assert panel.codes == [code]
+    assert {name for name, check in checks.items() if check.called} == expected
+
+
 def _basics(tmp_path, ipo: dict):
     pd.DataFrame({"code": list(ipo), "name": list(ipo), "ipo_date": pd.to_datetime(list(ipo.values())),
                   "out_date": pd.NaT}).to_parquet(tmp_path / "basics.parquet")

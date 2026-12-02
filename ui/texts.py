@@ -1127,7 +1127,8 @@ np.log(x)  x.where(x > 0)  x.clip(lower, upper)
     "sp.codes_help": L("区间内所有曾入选指数的股票（含已调出者），用于避免幸存者偏差",
                        "Every stock that was an index constituent during the period (including those later removed), to avoid survivorship bias"),
     "sp.downloaded": L("已下载", "Downloaded"),
-    "sp.no_data": L("该股票池暂无数据，请先下载。", "No data for this universe yet. Please download it first."),
+    "sp.no_data": L("该股票池暂无数据。点击下方「下载 / 更新数据」即可免费获取（受免费接口限速，耗时较长）；也可按需选用云端数据包。",
+                    "No data for this universe yet. Click \"Download / update data\" below to fetch for free (slower due to API limits), or optionally use a cloud data pack."),
     "sp.empty_eta_hs300": L("免费接口（BaoStock）首次下载沪深300（含财务与分红）约 2 万次请求、约 80 MB，耗时约 10–20 分钟；每日限 5 万次请求，中断后再次点击即可从断点续传。",
                             "Free API (BaoStock): first CSI 300 download (with financials & dividends) takes ~20,000 requests (~80 MB, ~10–20 min). Daily limit is 50,000 requests; click again to resume if interrupted."),
     "sp.empty_eta_zz500": L("免费接口（BaoStock）首次下载中证500（含财务与分红）约 3–4 万次请求，耗时约 20–40 分钟；每日限 5 万次请求，接近上限时自动暂停，支持断点续传。",
@@ -1138,7 +1139,7 @@ np.log(x)  x.where(x > 0)  x.clip(lower, upper)
                             "Free API (BaoStock) downloads sequentially with a 50,000 requests/day limit; pauses near the limit and supports resuming."),
     "sp.empty_eta_cb": L("免费接口首次下载全市场可转债约 1000 只（约 40 MB），耗时约 6–10 分钟，支持断点续传；此后仅增量更新仍在交易的转债。",
                          "First download covers ~1,000 convertible bonds (~40 MB, ~6–10 min) with resume support; later updates fetch only active bonds."),
-    "sp.empty_cloud_btn": L("使用云端离线数据包快速导入", "Import via cloud offline data pack"),
+    "sp.empty_cloud_btn": L("不想等待？可选云端离线数据包（需下载码）", "Skip the wait: cloud offline data pack (voucher required)"),
     "sp.workers": L("并行连接数", "Parallel connections"),
     "sp.download_note": L("BaoStock 规定每天请求不超过 5 万次、不能多个连接同时访问，超过后 IP 会被暂停访问 6 小时以上，因此逐只下载，"
                           "当天请求接近上限时自动停止。首次下载沪深300（含财务、分红）约 2 万次请求，数据量约 80 MB；"

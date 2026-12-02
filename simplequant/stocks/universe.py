@@ -49,12 +49,18 @@ def total_return(universe: str, calendar: pd.DatetimeIndex, store: StockStore | 
     return tr if tr.notna().all() else None
 
 
-def build(universe: str, start: str, end: str, store: StockStore | None = None):
+def build(universe: str, start: str, end: str, store: StockStore | None = None, *, spec: dict | None = None):
+    """指定策略时只装入所需的股票数据；交互式研究和可动态取字段的自定义因子使用完整面板。"""
     if kind(universe) == "cb":
         from ..bonds.panel import build_cb_panel
         return build_cb_panel(_cb_store(), start, end)
     from .panel import build_panel
-    return build_panel(store or StockStore(), universe, start, end)
+    from .custom_factors import is_custom
+    from .selection import all_factor_keys, needs_div, needs_fin, needs_risk
+    store = store or StockStore()
+    if spec is None or any(is_custom(key) for key in all_factor_keys(spec)):
+        return build_panel(store, universe, start, end)
+    return build_panel(store, universe, start, end, fin=needs_fin(spec), risk=needs_risk(spec), div=needs_div(spec))
 
 
 def data_files(universe: str, store: StockStore | None = None) -> list:

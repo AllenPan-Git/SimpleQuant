@@ -727,7 +727,8 @@ def test_load_selection_panel_trims_unpublished_tail(monkeypatch):
 
     built_ends = []
 
-    def fake_build(u, start, end, store):
+    def fake_build(u, start, end, store, *, spec):
+        assert spec == acc.spec
         built_ends.append(end)
         return panel_missing if end == last_day.date().isoformat() else truncate_panel(panel, pd.Timestamp(end))
 

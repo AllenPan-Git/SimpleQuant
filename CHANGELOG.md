@@ -5,6 +5,16 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.10.1（2026-12-02）
+
+### 更新内容
+- 改进：优化选股数据与可转债无数据时的引导提示与默认折叠布局，明确说明免费接口可直接下载及耗时预期，并将云端离线数据包作为可选加速方式
+- 改进：按策略构建股票面板与更新模拟盘时仅按需加载所需的财务、分红与排雷数据，提升运行效率
+
+### Changes
+- Improved: clarified the empty-data guide and collapsed the data pack section by default on stock-selection and convertible-bond data pages so users clearly see free API download is available and cloud data packs are optional
+- Improved: load only the required financials, dividends, and risk-check data when building stock panels for a specific strategy or updating paper-trading accounts
+
 ## 3.10.0（2026-12-01）
 
 ### 更新内容

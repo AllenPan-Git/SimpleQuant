@@ -1783,6 +1783,7 @@ np.log(x)  x.where(x > 0)  x.clip(lower, upper)
     "pp.step_cb_info": L("下载可转债条款", "Downloading bond terms"),
     "pp.step_cb_index": L("获取可转债指数", "Fetching convertible bond index"),
     "pp.step_cb_daily": L("下载可转债日线", "Downloading bond daily bars"),
+    "pp.step_cb_sse_conv": L("下载上交所转股比例", "Downloading SSE conversion ratios"),
     "pp.step_run": L("运行策略、生成信号", "Running strategy and generating signals"),
     "pp.pause": L("暂停", "Pause"),
     "pp.resume": L("恢复", "Resume"),

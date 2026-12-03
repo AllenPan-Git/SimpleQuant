@@ -739,3 +739,56 @@ def test_load_selection_panel_trims_unpublished_tail(monkeypatch):
     out = runner.load_selection_panel(acc, store=None)
     assert out.calendar[-1] == prev_day
     assert built_ends == [last_day.date().isoformat(), prev_day.date().isoformat()]
+
+
+def test_refresh_selection_data_cb_progress_includes_sse_conv(monkeypatch):
+    """可转债模拟盘更新时上报 sse_conv 等全部 5 个步骤，且界面文案均已配置"""
+    from simplequant.i18n import TEXT
+    from simplequant.paper import runner
+    from simplequant.stocks import universe as uni_mod
+    import ui.texts  # noqa: F401 - 确保注册界面文案
+
+    acc = SimpleNamespace(universe="cb", start="2026-10-16",
+                          spec={"kind": "selection", "universe": "cb", "factors": [], "top_n": 10})
+    cal = pd.bdate_range("2026-10-01", "2026-11-30")
+    monkeypatch.setattr(runner, "latest_expected_day", lambda c: pd.Timestamp("2026-11-30"))
+
+    def fake_update(u, first, today, workers=4, progress=None):
+        for step in ("list", "info", "index", "daily", "sse_conv"):
+            progress(step, 1, 2)
+            progress(step, 2, 2)
+        return {}
+
+    monkeypatch.setattr(uni_mod, "update", fake_update)
+    seen = []
+    done = set()
+    runner.refresh_selection_data(
+        acc, store=None, done=done, calendar=cal,
+        progress=lambda f, key, i, n: seen.append((f, key, i, n)),
+    )
+
+    assert "cb" in done
+    keys = [k for _, k, _, _ in seen]
+    assert keys == [
+        "cb_list", "cb_list",
+        "cb_info", "cb_info",
+        "cb_index", "cb_index",
+        "cb_daily", "cb_daily",
+        "cb_sse_conv", "cb_sse_conv",
+    ]
+    fracs = [f for f, _, _, _ in seen]
+    assert all(0.0 <= f <= 1.0 for f in fracs)
+    assert fracs == sorted(fracs)
+    assert fracs[-1] == pytest.approx(1.0)
+    for key in ("cb_list", "cb_info", "cb_index", "cb_daily", "cb_sse_conv"):
+        assert f"pp.step_{key}" in TEXT
+
+
+def test_steps_unknown_key_does_not_raise():
+    """steps() 遇到未登记的步骤键时兜底，不抛出 ValueError"""
+    from simplequant.paper import runner
+
+    seen = []
+    report = runner.steps(lambda f, key, i, n: seen.append((f, key, i, n)), ["a"])
+    report("unknown", 1, 2)
+    assert seen == [(0.5, "unknown", 1, 2)]

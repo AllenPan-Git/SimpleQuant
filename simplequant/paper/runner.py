@@ -49,11 +49,13 @@ def steps(progress, keys: list[str]):
     把一个账户的数据更新分成 len(keys) 步，折算成账户内 0～1 的比例：
     返回 report(步骤键, 完成数=0, 总数=0)，调用 progress(比例, 步骤键, 完成数, 总数)；progress 为空时什么都不做。
     步骤键（界面按它显示文字）：prices 行情；universe 成分股、index 指数、stocks 日线、fin 财报、industry 行业、
-    div 分红、risk 排雷；cb_list / cb_info / cb_index / cb_daily 可转债列表、条款、指数、日线
+    div 分红、risk 排雷；cb_list / cb_info / cb_index / cb_daily / cb_sse_conv 可转债列表、条款、指数、日线、上交所转股比例
     """
     def report(key: str, i: int = 0, n: int = 0):
         if progress:
-            progress((keys.index(key) + (min(i / n, 1) if n else 0)) / len(keys), key, i, n)
+            idx = keys.index(key) if key in keys else max(len(keys) - 1, 0)
+            denom = len(keys) or 1
+            progress((idx + (min(i / n, 1) if n else 0)) / denom, key, i, n)
     return report
 
 
@@ -170,7 +172,7 @@ def refresh_selection_data(acc: PaperAccount, store, done: set | None = None, wo
     today = latest_expected_day(calendar if calendar is not None else load_calendar()).date().isoformat()
     if universe.kind(acc.universe) == "cb":          # 可转债：列表、条款、指数、日线一起增量更新
         first = (pd.Timestamp(acc.start) - pd.Timedelta(days=panel_warmup_days(acc.spec))).date().isoformat()
-        report = steps(progress, ["cb_list", "cb_info", "cb_index", "cb_daily"])
+        report = steps(progress, ["cb_list", "cb_info", "cb_index", "cb_daily", "cb_sse_conv"])
         errors = universe.update(acc.universe, first, today, workers=workers,
                                  progress=lambda name, i, n: report(f"cb_{name}", i, n))
         _check_refresh_errors(errors, acc.universe)

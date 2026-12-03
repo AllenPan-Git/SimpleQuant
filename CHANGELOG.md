@@ -5,6 +5,14 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.11.1（2026-12-03）
+
+### 更新内容
+- 修复：修复可转债模拟盘更新数据上报上交所转股比例（`cb_sse_conv`）进度步骤时因步骤键未注册导致报 `ValueError: list.index(x): x not in list` 更新失败的问题，并补齐对应界面进度文案与未知步骤键兜底
+
+### Changes
+- Fixed: registered the `cb_sse_conv` progress step for convertible-bond paper-account data updates (fixing `ValueError: list.index(x): x not in list`), added the matching UI progress label, and guarded against unknown progress step keys
+
 ## 3.11.0（2026-12-03）
 
 ### 更新内容

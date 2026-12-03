@@ -631,158 +631,52 @@ def test_hosted_device_id_and_token(tmp_path, monkeypatch):
     assert hosted.hosted_token("  sq-ABC12345  ") == "sq-ABC12345"
 
 
-def test_hosted_quota_and_pack_download_roundtrip(tmp_path, monkeypatch):
-    import io
+def test_hosted_quota_roundtrip(monkeypatch):
     import threading
-    import zipfile
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from simplequant.llm import hosted
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("meta.txt", "dummy-zip-bytes" * 100)
-    payload_zip = buf.getvalue()
+    uid = "3f2b8c1e-9a4d-4b7e-8c2a-1d5e6f7a8b9c"
+    monkeypatch.setattr(hosted, "device_id", lambda: uid)
+    trial = {"mode": "trial", "ai_total": 5, "ai_left": 3}
+    voucher = {"mode": "voucher", "ai_total": 100, "ai_left": 88, "pack_total": 3, "pack_left": 2}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
-            if self.path == "/v1/ai/quota":
-                auth = self.headers.get("Authorization", "")
-                if auth == "Bearer sq-BAD":
-                    body = json.dumps({"error": {"code": "invalid_voucher", "message": "bad"}}).encode()
-                    self.send_response(401)
-                else:
-                    body = json.dumps({"mode": "trial", "ai_total": 5, "ai_left": 3, "pack_total": 0, "pack_left": 0}).encode()
-                    self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif self.path == "/v1/pack/list":
-                body = json.dumps({"packs": {"stocks": {"available": True, "size": len(payload_zip), "uploaded": "2026-11-23T00:00:00Z"}}}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            data = json.loads(self.rfile.read(length).decode())
-            if data.get("code") == "sq-EMPTY":
-                body = json.dumps({"error": {"code": "pack_exhausted", "message": "no left"}}).encode()
-                self.send_response(402)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+            responses = {
+                f"Bearer trial:{uid}": trial,
+                "Bearer sq-OK1234": voucher,
+            }
+            if self.path != "/v1/ai/quota":
+                self.send_error(404)
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Length", str(len(payload_zip)))
-            self.send_header("X-SQ-Pack-Left", "2")
+
+            data = responses.get(self.headers.get("Authorization"))
+            self.send_response(200 if data is not None else 401)
+            if data is None:
+                data = {"error": {"code": "invalid_voucher", "message": "bad"}}
+            body = json.dumps(data).encode()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(payload_zip)
+            self.wfile.write(body)
 
-    srv = HTTPServer(("127.0.0.1", 0), Handler)
-    port = srv.server_address[1]
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
-    th.start()
-    try:
-        monkeypatch.setenv("SIMPLEQUANT_HOSTED_URL", f"http://127.0.0.1:{port}")
-        q = hosted.query_quota("")
-        assert q["ai_left"] == 3
-        with pytest.raises(hosted.HostedError, match="额度码无效"):
-            hosted.query_quota("sq-BAD")
-
-        packs = hosted.list_cloud_packs()
-        assert packs["stocks"]["available"] is True and packs["stocks"]["size"] == len(payload_zip)
-
-        prog = []
-        dest, left = hosted.download_cloud_pack("sq-OK1234", "stocks", tmp_path / "stocks.zip",
-                                                on_progress=lambda d, tot: prog.append((d, tot)),
-                                                cache_dir=tmp_path / "cache")
-        assert dest.read_bytes() == payload_zip and left == 2 and prog[-1] == (len(payload_zip), len(payload_zip))
-
-        with pytest.raises(hosted.HostedError, match="下载次数已用完"):
-            hosted.download_cloud_pack("sq-EMPTY", "stocks", tmp_path / "fail.zip", cache_dir=tmp_path / "cache")
-        assert not (tmp_path / "fail.zip").exists()
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
-def test_hosted_pack_download_resumes_after_truncation(tmp_path, monkeypatch):
-    """中途断流时自动带着 offset 发起 206 续传并拼出完整 zip，绝不把残缺文件交给解压。"""
-    import io
-    import threading
-    import zipfile
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    from simplequant.llm import hosted
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("a.txt", "hello-resume-" * 500)
-    payload_zip = buf.getvalue()
-    cut = len(payload_zip) // 2
-    seen_offsets = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            data = json.loads(self.rfile.read(length).decode())
-            offset = int(data.get("offset", 0) or 0)
-            seen_offsets.append(offset)
-            if offset == 0:
-                # 第一次模拟中途断流：声明完整长度但只发前半段
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(len(payload_zip)))
-                self.send_header("X-SQ-Pack-Total", str(len(payload_zip)))
-                self.send_header("X-SQ-Pack-Version", "etag-v1")
-                self.send_header("X-SQ-Pack-Left", "2")
-                self.send_header("X-SQ-Pack-Deducted", "1")
-                self.end_headers()
-                self.wfile.write(payload_zip[:cut])
-                self.wfile.flush()
-                return
-            rem = payload_zip[offset:]
-            self.send_response(206)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Length", str(len(rem)))
-            self.send_header("Content-Range", f"bytes {offset}-{len(payload_zip) - 1}/{len(payload_zip)}")
-            self.send_header("X-SQ-Pack-Total", str(len(payload_zip)))
-            self.send_header("X-SQ-Pack-Version", "etag-v1")
-            self.send_header("X-SQ-Pack-Left", "2")
-            self.send_header("X-SQ-Pack-Deducted", "0")
-            self.end_headers()
-            self.wfile.write(rem)
-
-    srv = HTTPServer(("127.0.0.1", 0), Handler)
-    port = srv.server_address[1]
-    th = threading.Thread(target=srv.serve_forever, daemon=True)
-    th.start()
-    try:
-        monkeypatch.setenv("SIMPLEQUANT_HOSTED_URL", f"http://127.0.0.1:{port}")
-        meta = {}
-        dest, left = hosted.download_cloud_pack(
-            "sq-OK1234", "stocks", tmp_path / "resumed.zip",
-            meta_out=meta, cache_dir=tmp_path / "cache",
-        )
-        assert seen_offsets == [0, cut]
-        assert dest.read_bytes() == payload_zip
-        assert zipfile.is_zipfile(dest)
-        assert left == 2
-        assert meta.get("deducted") is True
-        assert meta.get("version") == "etag-v1"
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            monkeypatch.setenv("SIMPLEQUANT_HOSTED_URL", f"http://127.0.0.1:{server.server_port}")
+            assert hosted.query_quota("") == trial
+            assert hosted.query_quota("sq-OK1234") == voucher
+            with pytest.raises(hosted.HostedError, match="额度码无效") as error:
+                hosted.query_quota("sq-BAD")
+            assert (error.value.status, error.value.code) == (401, "invalid_voucher")
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_hosted_openai_provider_402_friendly_message(monkeypatch):
@@ -907,38 +801,6 @@ def test_cloud_ui_quota_error_detection():
     assert is_quota_error(HostedError("x", status=402, code="trial_exhausted"))
     assert is_quota_error(RuntimeError("当前设备的免费体验次数已用完"))
     assert not is_quota_error(RuntimeError("network timeout"))
-
-
-def test_cloud_ui_remember_voucher_if_ai(tmp_path, monkeypatch):
-    from simplequant import llm
-    from simplequant.llm import LLMConfig, config as llm_config
-    from gui import cloud_ui
-
-    cfg_path = tmp_path / "llm.json"
-    monkeypatch.setattr(llm, "load_config", lambda: llm_config.load_config(cfg_path))
-    monkeypatch.setattr(llm, "save_config", lambda c: llm_config.save_config(c, cfg_path))
-    cloud_ui.invalidate_quota()
-
-    # 1. 纯数据包卡（ai_total=0）不写入 llm.json，保留新机免费 AI 体验
-    pack_only = {"mode": "voucher", "ai_total": 0, "ai_left": 0, "pack_total": 3, "pack_left": 2}
-    assert cloud_ui.remember_voucher_if_ai("sq-PACKONLY", pack_only) is False
-    assert llm_config.load_config(cfg_path) is None
-
-    # 2. 新机未配置 llm.json 时，含 AI 额度的 bundle 卡自动启用为托管凭证
-    bundle = {"mode": "voucher", "ai_total": 100, "ai_left": 100, "pack_total": 3, "pack_left": 2}
-    assert cloud_ui.remember_voucher_if_ai("sq-BUNDLE1", bundle) is True
-    saved = llm_config.load_config(cfg_path)
-    assert saved is not None and saved.preset == "hosted" and saved.api_key == "sq-BUNDLE1"
-    assert saved.preset_keys.get("hosted") == "sq-BUNDLE1"
-    assert cloud_ui.cached_quota(saved) == bundle
-
-    # 3. 已有自有 API Key（非 hosted）时，不覆盖当前 preset，仅记入 preset_keys['hosted']
-    custom = LLMConfig.from_preset("deepseek", api_key="sk-my-own", preset_keys={"deepseek": "sk-my-own"})
-    llm_config.save_config(custom, cfg_path)
-    assert cloud_ui.remember_voucher_if_ai("sq-BUNDLE2", bundle) is False
-    after = llm_config.load_config(cfg_path)
-    assert after.preset == "deepseek" and after.api_key == "sk-my-own"
-    assert after.preset_keys.get("hosted") == "sq-BUNDLE2"
 
 
 def test_explain_allocation_and_compare_runs():

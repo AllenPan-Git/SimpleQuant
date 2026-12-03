@@ -1,4 +1,4 @@
-"""云端托管服务（AI 托管额度 + R2 离线数据包）统一入口、余量弹窗与额度耗尽就地引导"""
+"""云端托管 AI 入口、余量查询与额度耗尽引导。"""
 
 from __future__ import annotations
 
@@ -38,52 +38,10 @@ def invalidate_quota() -> None:
     _QUOTA_CACHE.clear()
 
 
-def remember_voucher_if_ai(code: str, quota: dict | None) -> bool:
-    """下载数据包等场景拿到有效额度码后，若其包含 AI 托管额度则自动记住，避免 bundle 买家漏激活托管 AI。
-
-    纯数据包卡（ai_total == 0）不覆盖托管 AI 凭证，以免挡住设备自带的 5 次免费体验；
-    若用户已主动切换为自有 API Key，只记入 preset_keys['hosted'] 而不改当前 preset。
-    返回是否更新了当前生效的托管 AI 凭证。
-    """
-    key = (code or "").strip()
-    if not key or not isinstance(quota, dict):
-        return False
-    if quota.get("mode") != "voucher":
-        return False
-    set_cached_quota(LLMConfig.from_preset("hosted", api_key=key), quota)
-    if int(quota.get("ai_total", 0)) <= 0:
-        return False
-
-    cur = llm.load_config()
-    if cur is None:
-        llm.save_config(LLMConfig.from_preset("hosted", api_key=key, preset_keys={"hosted": key}))
-        return True
-    keys = dict(cur.preset_keys or {})
-    if cur.preset == "hosted":
-        if (cur.api_key or "").strip() == key and keys.get("hosted") == key:
-            return False
-        keys["hosted"] = key
-        cur.api_key = key
-        cur.preset_keys = keys
-        llm.save_config(cur)
-        return True
-    if keys.get("hosted") != key:
-        keys["hosted"] = key
-        cur.preset_keys = keys
-        llm.save_config(cur)
-    return False
-
-
 def format_quota(q: dict) -> str:
     """与设置页口径一致的余量文案"""
     if q.get("mode") == "voucher":
-        ai_t, pack_t = int(q.get("ai_total", 0)), int(q.get("pack_total", 0))
-        if ai_t > 0 and pack_t > 0:
-            return t("set.quota_voucher", ai_left=q.get("ai_left", 0), ai_total=ai_t,
-                     pack_left=q.get("pack_left", 0), pack_total=pack_t)
-        if ai_t > 0:
-            return t("set.quota_voucher_ai", ai_left=q.get("ai_left", 0), ai_total=ai_t)
-        return t("set.quota_voucher_pack", pack_left=q.get("pack_left", 0), pack_total=pack_t)
+        return t("set.quota_voucher_ai", ai_left=q.get("ai_left", 0), ai_total=int(q.get("ai_total", 0)))
     return t("set.quota_trial", ai_left=q.get("ai_left", 0), ai_total=q.get("ai_total", 5))
 
 
@@ -94,10 +52,7 @@ def _short_status(cfg: LLMConfig) -> str:
     q = cached_quota(cfg)
     if q is not None:
         if q.get("mode") == "voucher":
-            ai_l, pack_l = int(q.get("ai_left", 0)), int(q.get("pack_left", 0))
-            if int(q.get("pack_total", 0)) > 0:
-                return t("cloud.sub_both", ai=ai_l, pack=pack_l)
-            return t("cloud.sub_ai", ai=ai_l)
+            return t("cloud.sub_ai", ai=int(q.get("ai_left", 0)))
         return t("cloud.sub_trial_n", ai=int(q.get("ai_left", 0)))
     if (cfg.api_key or "").strip():
         return t("cloud.sub_voucher_ready")
@@ -105,7 +60,7 @@ def _short_status(cfg: LLMConfig) -> str:
 
 
 def open_cloud_dialog(on_saved=None):
-    """研报风「云端托管服务」对话框：查看两项服务说明、查余量、就地填写额度码并立即生效"""
+    """展示托管 AI 功能，支持查询余量与保存额度码。"""
     cfg = _cfg()
     saved_voucher = (cfg.preset_keys or {}).get("hosted", "") or (cfg.api_key if cfg.preset == "hosted" else "")
 
@@ -115,7 +70,7 @@ def open_cloud_dialog(on_saved=None):
         ui.label(t("cloud.title")).classes("sq-serif text-2xl mt-1 mb-2")
         ui.label(t("cloud.desc")).classes("text-sm leading-relaxed mb-4").style("color: var(--sq-text2)")
 
-        # 两项托管服务一览（细线分栏）
+        # 托管 AI 功能说明
         with ui.column().classes("w-full gap-2 py-3 mb-4").style(
                 "border-top: 1px solid var(--sq-border); border-bottom: 1px solid var(--sq-border2)"):
             with ui.row().classes("items-start gap-2 no-wrap"):
@@ -123,18 +78,6 @@ def open_cloud_dialog(on_saved=None):
                 with ui.column().classes("gap-0"):
                     ui.label(t("cloud.feat_ai_title")).classes("text-sm font-semibold")
                     ui.label(t("cloud.feat_ai_body")).classes("sq-muted text-xs leading-relaxed")
-            with ui.row().classes("items-start gap-2 no-wrap mt-1"):
-                ui.icon("cloud_download", size="18px").classes("sq-red mt-0.5")
-                with ui.column().classes("gap-1"):
-                    ui.label(t("cloud.feat_pack_title")).classes("text-sm font-semibold")
-                    ui.label(t("cloud.feat_pack_body")).classes("sq-muted text-xs leading-relaxed")
-                    with ui.row().classes("items-center gap-2 flex-wrap mt-0.5"):
-                        ui.button(t("cloud.go_pack_stocks"), icon="download",
-                                  on_click=lambda: _go_pack("stocks")) \
-                            .props("outline dense no-caps").classes("text-xs").mark("cloud_go_pack_stocks")
-                        ui.button(t("cloud.go_pack_cb"), icon="download",
-                                  on_click=lambda: _go_pack("cb")) \
-                            .props("outline dense no-caps").classes("text-xs").mark("cloud_go_pack_cb")
 
         # 额度码输入与查询
         code_in = ui.input(
@@ -144,27 +87,6 @@ def open_cloud_dialog(on_saved=None):
         status = ui.label(
             format_quota(cached_quota(cfg)) if cached_quota(cfg) is not None else t("cloud.status_hint")
         ).classes("text-xs sq-muted mt-1 mb-3").mark("cloud_quota_status")
-
-        def _go_pack(tab: str):
-            key = (code_in.value or "").strip()
-            if not key:
-                msg = t("cloud.pack_need_code")
-                if not status.is_deleted:
-                    status.text = msg
-                ui.notify(msg, type="warning")
-                code_in.run_method("focus")
-                return
-            cached = cached_quota(LLMConfig.from_preset("hosted", api_key=key))
-            if cached is not None:
-                remember_voucher_if_ai(key, cached)
-            from gui import state
-            from gui.layout import navigate
-            state.STATE["data_tab"] = tab
-            state.STATE["open_pack"] = True
-            state.STATE["pack_code"] = key
-            client = ui.context.client
-            dlg.close()
-            navigate("/data", refresh_same=True, client=client)
 
         async def _refresh_quota(key: str):
             status.text = t("set.quota_checking")
@@ -257,7 +179,7 @@ def sidebar_cloud_card():
 
 
 def home_cloud_strip():
-    """首页研报细线横条：突出 5 次免配置 AI 体验与云端数据包，提供一键管理入口"""
+    """首页托管 AI 说明与额度管理入口。"""
     cfg = _cfg()
     has_voucher = cfg.preset == "hosted" and bool((cfg.api_key or "").strip())
     with ui.row().classes("sq-cloud-strip w-full items-center justify-between gap-6 flex-wrap") \

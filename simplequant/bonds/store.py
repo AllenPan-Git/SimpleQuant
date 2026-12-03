@@ -44,6 +44,13 @@ INFO_FIELDS = {
 }
 INFO_DATES = ("listing_date", "delist_date", "value_date", "redeem_notice")
 REDEEM_CALL, REDEEM_MATURITY = "4", "5"     # 东方财富 EXECUTE_REASON_SH：4 = 有条件赎回（强赎），5 = 到期赎回
+SSE_URL = "https://query.sse.com.cn/commonQuery.do"
+SSE_REFERER = "https://bond.sse.com.cn/"
+SSE_SQL_NEW = "COMMON_SSE_SJ_ZQSJ_KZZZGTJ_L"
+SSE_SQL_OLD = "COMMON_SSEBOND_SCSJ_SCTJ_ZXTJ_KZZZGTJ_CX_L"
+SSE_CONV_START_YEAR = 2018
+SSE_CONV_COLS = ["code", "date", "conv_rate"]
+PACK_EXCLUDED = {"sse_conv.parquet", "sse_conv_meta.json"}
 
 
 # ---------------- 纯函数（便于测试） ----------------
@@ -351,6 +358,78 @@ def fetch_index(start: str, end: str, primary=None, backups=None, now: dt.dateti
     return main
 
 
+def parse_sse_conv_rows(rows: list[dict], legacy: bool = False) -> pd.DataFrame:
+    """解析上交所可转债转股统计行，返回列 [code, date, conv_rate]"""
+    if not rows:
+        return pd.DataFrame(columns=SSE_CONV_COLS)
+    code_k, date_k, rate_k = (
+        ("CVTBOND_CODE", "TRADING_DATE", "ZG_PERCENT") if legacy
+        else ("BOND_CODE", "TRADE_DATE_CVS", "TOT_CONV_RATE")
+    )
+    out = []
+    for r in rows:
+        code = str(r.get(code_k) or "").strip()
+        if not re.match(r"^11\d{4}$", code):
+            continue
+        dt_val = pd.to_datetime(r.get(date_k), errors="coerce")
+        rate_val = pd.to_numeric(r.get(rate_k), errors="coerce")
+        if pd.isna(dt_val) or pd.isna(rate_val):
+            continue
+        out.append({"code": code, "date": dt_val, "conv_rate": float(rate_val)})
+    if not out:
+        return pd.DataFrame(columns=SSE_CONV_COLS)
+    return pd.DataFrame(out, columns=SSE_CONV_COLS)
+
+
+def _fetch_sse_conv_api(year: int, legacy: bool) -> pd.DataFrame:
+    import requests
+    sql_id = SSE_SQL_OLD if legacy else SSE_SQL_NEW
+    year_key = "YEAR" if legacy else "SEARCH_YEAR"
+    headers = {"User-Agent": "Mozilla/5.0", "Referer": SSE_REFERER}
+    rows: list[dict] = []
+    page = 1
+    while True:
+        params = {
+            "sqlId": sql_id, "isPagination": "true",
+            "pageHelp.pageSize": "2000", "pageHelp.pageNo": str(page),
+            year_key: str(year),
+        }
+
+        def get(p=params):
+            r = requests.get(SSE_URL, headers=headers, params=p, timeout=20)
+            r.raise_for_status()
+            return r.json()
+        js = net.call("sse", get, retries=3, wait=2.0)
+        ph = js.get("pageHelp") or {}
+        data = ph.get("data") or []
+        if not data:
+            break
+        rows.extend(data)
+        total = int(ph.get("total") or 0)
+        page_count = int(ph.get("pageCount") or 1)
+        if (total and len(rows) >= total) or page >= page_count:
+            break
+        page += 1
+    df = parse_sse_conv_rows(rows, legacy=legacy)
+    return df.drop_duplicates(subset=["code", "date"], keep="last") if len(df) else df
+
+
+def fetch_sse_conv_year(year: int) -> pd.DataFrame:
+    """拉取指定年份的上交所可转债转股统计（2018–2021 旧接口，2022 新旧合并，2023+ 新接口）"""
+    if year < SSE_CONV_START_YEAR:
+        return pd.DataFrame(columns=SSE_CONV_COLS)
+    parts = []
+    if year <= 2022:
+        parts.append(_fetch_sse_conv_api(year, legacy=True))
+    if year >= 2022:
+        parts.append(_fetch_sse_conv_api(year, legacy=False))
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return pd.DataFrame(columns=SSE_CONV_COLS)
+    df = pd.concat(parts, ignore_index=True)
+    return df.drop_duplicates(subset=["code", "date"], keep="last").sort_values(["code", "date"]).reset_index(drop=True)
+
+
 # ---------------- 存储 ----------------
 class CBStore:
     def __init__(self, root: Path = ROOT, fetchers: dict | None = None):
@@ -358,8 +437,10 @@ class CBStore:
         # 测试只替换单债 value 时不自动走真实批量接口
         default_batch = fetch_values_since if not (fetchers and "value" in fetchers and "values_since" not in fetchers) else None
         list_rows = None if fetchers and {"list", "info"}.intersection(fetchers) else fetch_list_rows
+        default_sse = (lambda _y: pd.DataFrame(columns=SSE_CONV_COLS)) if fetchers else fetch_sse_conv_year
         self.f = {"list": fetch_list, "daily": fetch_daily, "value": fetch_value, "values_since": default_batch,
-                  "list_rows": list_rows, "info": fetch_info, "index": fetch_index, **(fetchers or {})}
+                  "list_rows": list_rows, "info": fetch_info, "index": fetch_index,
+                  "sse_conv_year": default_sse, **(fetchers or {})}
         (self.root / "daily").mkdir(parents=True, exist_ok=True)
 
     # ---------- 列表与条款 ----------
@@ -532,6 +613,71 @@ class CBStore:
     def has_index(self) -> bool:
         return (self.root / "index.parquet").exists()
 
+    # ---------- 上交所转股统计（仅本地拉取，不打入数据包） ----------
+    def has_sse_conv(self) -> bool:
+        return (self.root / "sse_conv.parquet").exists()
+
+    def load_sse_conv(self) -> pd.DataFrame:
+        p = self.root / "sse_conv.parquet"
+        if not p.exists():
+            return pd.DataFrame(columns=SSE_CONV_COLS)
+        df = pd.read_parquet(p)
+        if not len(df):
+            return pd.DataFrame(columns=SSE_CONV_COLS)
+        df["code"] = df["code"].astype(str)
+        df["date"] = pd.to_datetime(df["date"])
+        df["conv_rate"] = pd.to_numeric(df["conv_rate"], errors="coerce")
+        return df[SSE_CONV_COLS]
+
+    def _sse_conv_done_years(self) -> set[int]:
+        p = self.root / "sse_conv_meta.json"
+        if not p.exists():
+            return set()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            return {int(y) for y in data.get("done_years", [])}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def _save_sse_conv_done_years(self, years: set[int]):
+        p = self.root / "sse_conv_meta.json"
+        p.write_text(json.dumps({"done_years": sorted(years)}), encoding="utf-8")
+
+    def update_sse_conv(self, start: str, end: str, progress=None) -> dict[str, str]:
+        """按年拉取上交所转股比例：已完结的历史年份只拉一次，当年每次增量更新"""
+        y0 = max(SSE_CONV_START_YEAR, int(str(start)[:4]))
+        y1 = int(str(end)[:4])
+        if y1 < y0:
+            return {}
+        cur_year = dt.date.today().year
+        done_years = self._sse_conv_done_years()
+        todo = [y for y in range(y0, y1 + 1) if y >= cur_year or y not in done_years]
+        if not todo:
+            if progress:
+                progress(1, 1)
+            return {}
+        parts, errors = [], {}
+        for i, y in enumerate(todo, start=1):
+            try:
+                df_y = self.f["sse_conv_year"](y)
+                if len(df_y):
+                    parts.append(df_y)
+                if y < cur_year:
+                    done_years.add(y)
+            except Exception as e:  # noqa: BLE001
+                errors[f"sse_{y}"] = f"{type(e).__name__}: {e}"
+            if progress:
+                progress(i, len(todo))
+        if parts:
+            old = self.load_sse_conv()
+            merged = pd.concat([old, *parts], ignore_index=True) if len(old) else pd.concat(parts, ignore_index=True)
+            merged = merged.drop_duplicates(subset=["code", "date"], keep="last").sort_values(["code", "date"]).reset_index(drop=True)
+            merged.to_parquet(self.root / "sse_conv.parquet", compression="zstd")
+        elif not self.has_sse_conv():
+            pd.DataFrame(columns=SSE_CONV_COLS).to_parquet(self.root / "sse_conv.parquet", compression="zstd")
+        self._save_sse_conv_done_years(done_years)
+        return errors
+
     def ready(self) -> bool:
         return self.has_list() and self.has_index() and (self.root / "info.parquet").exists()
 
@@ -585,6 +731,7 @@ class CBStore:
             progress("index", 0, 1)
         self.update_index("2010-01-01", end)
         errors.update(self.update(self.wanted(start), end, workers=workers, progress=step("daily")))
+        errors.update(self.update_sse_conv(start, end, progress=step("sse_conv")))
         self._set_start(start)
         return errors
 
@@ -596,7 +743,7 @@ class CBStore:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
             for f in sorted(self.root.rglob("*")):
-                if f.is_file():
+                if f.is_file() and f.name not in PACK_EXCLUDED:
                     z.write(f, f.relative_to(self.root).as_posix())
         return buf.getvalue()
 

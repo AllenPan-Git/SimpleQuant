@@ -255,7 +255,7 @@ def _add_form(redraw):
                         .mark("al_add_class")
                 if F["kind"] in ("hold", "timing"):
                     metas = {}
-                    for m in library.list_datasets():
+                    for m in library.sort_by_symbol(library.list_datasets()):
                         if m.freq == "1d" and m.symbol not in metas:
                             metas[m.symbol] = m.name
                     ui.select(metas, label=t("al.add_symbol"), value=F["symbol"],

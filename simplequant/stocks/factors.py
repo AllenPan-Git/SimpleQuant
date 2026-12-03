@@ -119,7 +119,8 @@ FACTORS = {
               "desc": L("低波动异象：波动小的股票长期表现往往更好", "low-volatility anomaly")},
     "turn20": {"label": L("20日平均换手率", "20-day avg turnover"), "group": "liquidity", "direction": -1,
                "fn": lambda p: p["turnover"].rolling(20, min_periods=15).mean(),
-               "desc": L("A 股低换手往往对应更好的后续收益", "low turnover tends to do better in A-shares")},
+               "desc": L("股票为流通股换手率，可转债为成交面值 / 剩余规模；低换手往往对应更好的后续收益",
+                         "Stock: float turnover; CB: traded face value / remaining size; low turnover tends to do better")},
     "amihud20": {"label": L("非流动性 Amihud（20日）", "Amihud illiquidity (20d)"), "group": "liquidity", "direction": 1,
                  "fn": lambda p: (p["close"].pct_change(fill_method=None).abs() / p["amount"].where(p["amount"] > 0))
                  .rolling(20, min_periods=15).mean() * 1e8,
@@ -129,7 +130,7 @@ FACTORS = {
 
 # 价格类因子股票和可转债通用；其余只适用于股票（"assets" 未写时）
 BOTH = ("stock", "cb")
-for _k in ("ret5", "ret20", "ret60", "mom_120_20", "vol60", "amihud20"):
+for _k in ("ret5", "ret20", "ret60", "mom_120_20", "vol60", "turn20", "amihud20"):
     FACTORS[_k]["assets"] = BOTH
 
 FACTORS.update({

@@ -6,6 +6,7 @@ BaoStock 数据源：免注册，股票日线 + 5/15/30/60 分钟线（2000 年�
 import pandas as pd
 
 from ..i18n import L
+from . import valuation
 from .base import DataSource, normalize, with_retry, exchange_prefix, clip_dates
 
 _FREQ_MAP = {"1d": "d", "60m": "60", "30m": "30", "15m": "15", "5m": "5"}
@@ -16,9 +17,9 @@ class BaoStockSource(DataSource):
     key = "baostock"
     label = L("BaoStock（免费，日线/5~60分钟）", "BaoStock (free, daily / 5–60 min)")
     freqs = ("1d", "60m", "30m", "15m", "5m")
-    description = L("股票分钟线历史较长（约 2000 年起）；ETF 分钟线只有近期。不提供 1 分钟。股票日线自带换手率、PE、PB、PS 因子。",
+    description = L("股票分钟线历史较长（约 2000 年起）；ETF 分钟线只有近期。不提供 1 分钟。股票日线自带换手率、PE、PB、PS 因子；常见宽基 ETF 日线也会自动附带对应指数的 PE、PB 估值（乐咕乐股，月度）。",
                     "Long intraday history for stocks (from ~2000); ETF intraday data is recent only. No 1-minute bars. "
-                    "Stock daily bars include turnover, P/E, P/B and P/S.")
+                    "Stock daily bars include turnover, P/E, P/B and P/S; common broad-index ETF daily bars also get index P/E and P/B (Legulegu, updated monthly).")
 
     def fetch(self, symbol, start, end, freq="1d", adjust="hfq", with_raw=True, **kwargs):
         """with_raw：复权日线附上不复权收盘价 raw_close（回测按真实股价凑整手，见 engine/base_strategy.py）"""
@@ -64,6 +65,8 @@ class BaoStockSource(DataSource):
         df = clip_dates(normalize(raw), start, end)
         if adjust and with_raw and not minute:
             df = attach_raw(df, with_retry(lambda: _query("date,close", flag="3")))
+        if not minute and "pe" not in df.columns and "pb" not in df.columns:
+            df = valuation.try_attach(df, symbol, "etf")
         return df
 
 

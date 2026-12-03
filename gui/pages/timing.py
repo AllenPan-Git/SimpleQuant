@@ -39,7 +39,7 @@ def page():
 
 def _data_or_download() -> dict | None:
     """本地数据库里的全部数据 {id: 元数据}；一条都没有时就地提供示例数据下载（gui/missing_data.py），下载完重新打开本页"""
-    metas = library.list_datasets()
+    metas = library.sort_by_symbol(library.list_datasets())
     if metas:
         return {m.id: m for m in metas}
     market_bar(on_done=lambda: navigate("/timing", refresh_same=True))

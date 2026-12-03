@@ -12,11 +12,12 @@ from http.client import HTTPException
 
 from ..i18n import L, pick
 
-INTERVAL = {"sina": 0.25, "eastmoney": 0.25, "eastmoney_datacenter": 0.25}
+INTERVAL = {"sina": 0.25, "eastmoney": 0.25, "eastmoney_datacenter": 0.25, "sse": 0.5}
 PAUSE = 15 * 60
 SITE_NAMES = {"eastmoney": L("东方财富", "Eastmoney"), "sina": L("新浪财经", "Sina Finance"),
               "eastmoney_datacenter": L("东方财富数据中心", "Eastmoney Data Center"),
-              "csindex": L("中证指数官网", "CSI website"), "legu": L("乐咕乐股", "Legulegu")}
+              "csindex": L("中证指数官网", "CSI website"), "legu": L("乐咕乐股", "Legulegu"),
+              "sse": L("上交所官网", "SSE website")}
 
 _lock = threading.Lock()
 _last: dict[str, float] = {}

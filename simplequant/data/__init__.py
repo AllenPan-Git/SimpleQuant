@@ -5,7 +5,7 @@ from .akshare_src import AKShareSource, ASSET_TYPES
 from .baostock_src import BaoStockSource
 from .tdx_local_src import TdxLocalSource
 from .csv_src import CSVSource, RESAMPLE_RULES, snapshot_to_bars, resample_bars
-from . import library
+from . import library, valuation
 from .ratio_adjust import is_additive
 
 SOURCES: dict[str, DataSource] = {s.key: s for s in (AKShareSource(), BaoStockSource(), TdxLocalSource(), CSVSource())}
@@ -179,6 +179,15 @@ def update_dataset(meta, lib_dir=None, today: str | None = None):
     if is_additive(probe) != is_additive(meta) or not _seam_matches(tail, old):
         return "mismatch", meta
     df = tail.combine_first(old)[list(dict.fromkeys([*old.columns, *tail.columns]))]
+    if meta.freq == "1d" and not any(c in old.columns and old[c].notna().any() for c in ("pe", "pb")):
+        asset = extra.get("asset") or (
+            "etf" if valuation.index_of(meta.symbol, "etf")
+            else "index" if valuation.index_of(meta.symbol, "index") else None
+        )
+        if asset:
+            df = valuation.try_attach(df, meta.symbol, asset)
+            if df.attrs.get("valuation"):
+                extra["valuation"] = df.attrs["valuation"]
     new_id = library.make_id(meta.source, meta.symbol, meta.freq, meta.adjust, meta.start,
                              df.index[-1].strftime("%Y-%m-%d"))
     new = library.save(df, library.DatasetMeta(id=new_id, name=meta.name, symbol=meta.symbol, source=meta.source,

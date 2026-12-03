@@ -55,17 +55,6 @@ def page():
                     .props(DENSE).classes("w-56").tooltip(t("set.json_mode_help")).mark("llm_json_mode")
                 timeout = ui.number(t("set.timeout"), min=10, max=600, step=10).props("outlined dense").classes("w-36")
                 fallback = ui.switch(t("set.fallback")).tooltip(t("set.fallback_help"))
-            def _fmt_quota(q: dict) -> str:
-                if q.get("mode") == "voucher":
-                    ai_t, pack_t = int(q.get("ai_total", 0)), int(q.get("pack_total", 0))
-                    if ai_t > 0 and pack_t > 0:
-                        return t("set.quota_voucher", ai_left=q.get("ai_left", 0), ai_total=ai_t,
-                                 pack_left=q.get("pack_left", 0), pack_total=pack_t)
-                    if ai_t > 0:
-                        return t("set.quota_voucher_ai", ai_left=q.get("ai_left", 0), ai_total=ai_t)
-                    return t("set.quota_voucher_pack", pack_left=q.get("pack_left", 0), pack_total=pack_t)
-                return t("set.quota_trial", ai_left=q.get("ai_left", 0), ai_total=q.get("ai_total", 5))
-
             with ui.row().classes("w-full items-center gap-3 flex-wrap") as hosted_row:
                 async def check_quota():
                     quota_btn.disable()
@@ -73,7 +62,7 @@ def page():
                     try:
                         q = await run.io_bound(llm.query_quota, F["api_key"], 10.0, lang())
                         cloud_ui.set_cached_quota(current(), q)
-                        txt = _fmt_quota(q)
+                        txt = cloud_ui.format_quota(q)
                     except llm.HostedError as e:
                         txt = str(e)
                     except Exception as e:  # noqa: BLE001
@@ -85,19 +74,6 @@ def page():
                         quota_info.text = txt
                 quota_btn = ui.button(t("set.quota_btn"), icon="account_balance_wallet", on_click=check_quota) \
                     .props("outline dense no-caps").mark("llm_quota")
-                def _go_cloud_pack():
-                    from gui import state
-                    from gui.layout import navigate
-                    code = (F["api_key"] or "").strip()
-                    if not code:
-                        ui.notify(t("cloud.pack_need_code"), type="warning")
-                    else:
-                        state.STATE["pack_code"] = code
-                    state.STATE["data_tab"] = "stocks"
-                    state.STATE["open_pack"] = True
-                    navigate("/data", refresh_same=True)
-                ui.button(t("set.go_cloud_pack"), icon="cloud_download", on_click=_go_cloud_pack) \
-                    .props("outline dense no-caps").mark("set_go_cloud_pack")
                 ui.link(t("set.cloud_link"), "https://simplequant.org/#cloud", new_tab=True) \
                     .classes("text-xs sq-muted").mark("link:set.cloud_link")
                 quota_info = ui.label().classes("text-xs sq-muted").mark("llm_quota_info")
@@ -176,7 +152,7 @@ def page():
             try:
                 if F["preset"] == "hosted":
                     q = await run.io_bound(llm.query_quota, F["api_key"], 10.0, lang())
-                    q_txt = _fmt_quota(q)
+                    q_txt = cloud_ui.format_quota(q)
                     if not quota_info.is_deleted:
                         quota_info.text = q_txt
                     text, kind = t("set.test_hosted_ok", quota=q_txt), "info"

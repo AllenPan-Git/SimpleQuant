@@ -199,7 +199,7 @@ def test_pending_includes_exit_for_paper(store):
 
 def test_cb_factors_registered():
     keys = factors_for("cb")
-    assert "cb_double_low" in keys and "ret20" in keys and "ep" not in keys and "turn20" not in keys
+    assert "cb_double_low" in keys and "ret20" in keys and "turn20" in keys and "ep" not in keys
     assert "cb_double_low" not in factors_for("stock")
     assert FACTORS["cb_double_low"]["direction"] == -1
 
@@ -384,6 +384,8 @@ def test_cb_paper_daily_progression_equals_full_backtest(store, tmp_path, monkey
 
 
 def test_every_cb_factor_computes(store):
+    from simplequant.bonds.store import SSE_CONV_COLS
+    pd.DataFrame(columns=SSE_CONV_COLS).to_parquet(store.root / "sse_conv.parquet")
     p = build_cb_panel(store, "2022-06-01", "2023-06-30")
     from simplequant.stocks import compute
     for key in factors_for("cb"):
@@ -463,3 +465,95 @@ def test_cb_value_request_ignores_eastmoney_quote_pause(monkeypatch):
 
     assert S.fetch_values_since("2023-06-30")["113001"].iloc[0]["FCLOSE"] == 106.5
     assert S.net.paused("eastmoney") is not None
+
+
+# ---------------- 上交所转股统计与换手率 ----------------
+def test_parse_sse_conv_rows_new_and_legacy():
+    from simplequant.bonds.store import parse_sse_conv_rows
+    new_df = parse_sse_conv_rows([
+        {"BOND_CODE": "113050", "TRADE_DATE_CVS": "2024-06-03", "TOT_CONV_RATE": "12.5"},
+        {"BOND_CODE": "123001", "TRADE_DATE_CVS": "2024-06-03", "TOT_CONV_RATE": "10.0"},   # 非沪市过滤
+        {"BOND_CODE": "113050", "TRADE_DATE_CVS": "bad-date", "TOT_CONV_RATE": "12.5"},
+    ], legacy=False)
+    assert len(new_df) == 1
+    assert new_df.iloc[0]["code"] == "113050"
+    assert new_df.iloc[0]["date"] == pd.Timestamp("2024-06-03")
+    assert new_df.iloc[0]["conv_rate"] == pytest.approx(12.5)
+
+    old_df = parse_sse_conv_rows([
+        {"CVTBOND_CODE": "110034", "TRADING_DATE": "2021-12-31", "ZG_PERCENT": "7.09"},
+    ], legacy=True)
+    assert len(old_df) == 1
+    assert old_df.iloc[0]["code"] == "110034" and old_df.iloc[0]["conv_rate"] == pytest.approx(7.09)
+
+
+def test_update_sse_conv_caches_past_years_and_excludes_from_zip(tmp_path):
+    import datetime as dt
+    import io
+    import zipfile
+    from simplequant.bonds.store import PACK_EXCLUDED, SSE_CONV_COLS
+
+    cur_year = dt.date.today().year
+    past_year = cur_year - 1
+    calls = []
+
+    def fake_year(y):
+        calls.append(y)
+        return pd.DataFrame([{"code": "113001", "date": pd.Timestamp(f"{y}-06-15"), "conv_rate": 25.0}])
+
+    st = CBStore(tmp_path / "cb", fetchers={"sse_conv_year": fake_year})
+    assert st.update_sse_conv(f"{past_year}-01-01", f"{cur_year}-12-31") == {}
+    assert calls == [past_year, cur_year]
+    assert st.has_sse_conv()
+    assert list(st.load_sse_conv().columns) == SSE_CONV_COLS
+
+    # 第二次增量：已完结的历史年份不再重复请求，只拉当年
+    calls.clear()
+    assert st.update_sse_conv(f"{past_year}-01-01", f"{cur_year}-12-31") == {}
+    assert calls == [cur_year]
+
+    # export_zip 必须显式排除 sse_conv 相关文件
+    raw_zip = st.export_zip()
+    with zipfile.ZipFile(io.BytesIO(raw_zip)) as z:
+        names = set(z.namelist())
+    assert PACK_EXCLUDED.isdisjoint(names)
+
+
+def test_cb_turnover_and_turn20_selection(store):
+    # 没有 sse_conv 时，沪市不拿 issue_size 静默替代，保持 NaN；深市按 issue_size 补上市初期
+    p_no_sse = build_cb_panel(store, "2022-06-01", "2023-06-30")
+    assert p_no_sse["remain_size"]["113001"].isna().all()
+    assert p_no_sse["turnover"]["113001"].isna().all()
+    assert p_no_sse["remain_size"]["123003"].notna().all()
+    assert p_no_sse["turnover"]["123003"].notna().any()
+
+    # 写入 sse_conv：113001 转股前 0% -> 2022-09-01 转股 50% -> 2023-03-01 转股 100%（防除零）
+    sse_df = pd.DataFrame([
+        {"code": "113001", "date": pd.Timestamp("2022-09-01"), "conv_rate": 50.0},
+        {"code": "113001", "date": pd.Timestamp("2023-03-01"), "conv_rate": 100.0},
+    ])
+    sse_df.to_parquet(store.root / "sse_conv.parquet", compression="zstd")
+
+    # 123003 模拟上市初期 SYFE 为 NaN，2022-10-03 起有 6.0 亿，测试上市初期填充与 ffill
+    d_sz = store.load("123003")
+    d_sz.loc[d_sz.index >= pd.Timestamp("2022-10-03"), "remain_size"] = 6.0
+    d_sz.to_parquet(store._path("123003"))
+
+    p = build_cb_panel(store, "2022-06-01", "2023-06-30")
+    # 113001 的 issue_size = 5.0 亿，volume = 1e5 张
+    assert p["remain_size"].loc["2022-07-01", "113001"] == pytest.approx(5.0)
+    assert p["turnover"].loc["2022-07-01", "113001"] == pytest.approx(1e5 / (5.0 * 1e4))   # 2.0%
+    assert p["remain_size"].loc["2022-10-03", "113001"] == pytest.approx(2.5)
+    assert p["turnover"].loc["2022-10-03", "113001"] == pytest.approx(1e5 / (2.5 * 1e4))   # 4.0%
+    assert pd.isna(p["remain_size"].loc["2023-03-01", "113001"])
+    assert pd.isna(p["turnover"].loc["2023-03-01", "113001"])
+
+    # 123003（issue_size = 7.0 亿）在 2022-10-03 前填 7.0，之后为 6.0
+    assert p["remain_size"].loc["2022-07-01", "123003"] == pytest.approx(7.0)
+    assert p["remain_size"].loc["2022-10-03", "123003"] == pytest.approx(6.0)
+
+    assert "turn20" in factors_for("cb")
+    res = run_selection(p, {"factors": [{"key": "turn20", "weight": 1.0}],
+                            "filters": cb_filters({"max_price": None, "min_amount": None, "min_remain_years": None}),
+                            "top_n": 2, "rebalance": "monthly", "cost": BrokerConfig()})
+    assert len(res.trades) > 0

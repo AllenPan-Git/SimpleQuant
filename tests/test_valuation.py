@@ -168,3 +168,126 @@ def test_erp_percentile_counts_years_from_rates_start(monkeypatch):
     rule["buy"]["conditions"][0]["left"] = make_ind("pe_pct", years=5)
     rule["sell"]["conditions"][0]["left"] = make_ind("pe_pct", years=5)
     assert [k for _, k in C.percentile_warnings(by_id, pick, spec)] == ["info"]
+
+
+def test_expanded_etf_index_mapping():
+    assert valuation.index_of("159915", "etf") == "399006"
+    assert valuation.index_of("588000", "etf") == "000688"
+    assert valuation.index_of("512050", "etf") == "000510"
+    assert valuation.index_of("159845", "etf") == "000852"
+    assert valuation.index_of("512800", "etf") == "399986"
+
+
+def test_legu_extra_valuation_partial_pe_only(monkeypatch):
+    import py_mini_racer
+    import requests
+    from akshare.stock_feature import stock_a_pe_and_pb
+    from simplequant.data import net
+
+    class FakeMR:
+        def eval(self, s): pass
+        def call(self, fn, d): return "tok"
+
+    monkeypatch.setattr(py_mini_racer, "MiniRacer", FakeMR)
+    monkeypatch.setattr(stock_a_pe_and_pb, "get_cookie_csrf", lambda url="": {})
+    monkeypatch.setattr(net, "call", lambda site, fn: fn())
+
+    class Resp:
+        def __init__(self, payload): self._p = payload
+        def raise_for_status(self): pass
+        def json(self): return self._p
+
+    def fake_get(url, params=None, **kw):
+        if url.endswith("index-basic-pe"):
+            return Resp({"data": [
+                {"date": "2026-10-30T16:00:00.000+00:00", "addTtmPe": 31.5, "ttmPe": 40.0},
+                {"date": "2026-11-29T16:00:00.000+00:00", "addTtmPe": 32.1, "ttmPe": 41.0},
+            ]})
+        return Resp({"data": []})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    val = valuation.index_valuation("399006")
+    assert list(val.columns) == ["pe"]
+    assert val["pe"].iloc[-1] == pytest.approx(32.1)
+
+
+def test_baostock_fetch_attaches_valuation_for_etf_not_stock(monkeypatch):
+    import baostock as bs
+    from types import SimpleNamespace
+    from simplequant.data.baostock_src import BaoStockSource
+
+    monkeypatch.setattr(bs, "login", lambda: SimpleNamespace(error_code="0", error_msg=""))
+    monkeypatch.setattr(bs, "logout", lambda: None)
+
+    def fake_query(code, fields, start_date=None, end_date=None, frequency="d", adjustflag="3"):
+        is_etf = code.endswith(".510300")
+        has_factor_req = "peTTM" in fields
+        if is_etf and has_factor_req:
+            rows = []
+            cols = fields.split(",")
+        elif has_factor_req:
+            rows = [
+                ["2024-01-02", "10.0", "10.2", "9.9", "10.1", "1000", "1.5", "20.5", "3.2", "5.1"],
+                ["2024-01-03", "10.1", "10.3", "10.0", "10.2", "1200", "1.6", "20.8", "3.3", "5.2"],
+            ]
+            cols = fields.split(",")
+        else:
+            rows = [
+                ["2024-01-02", "3.5", "3.6", "3.4", "3.55", "1000"],
+                ["2024-01-03", "3.55", "3.65", "3.5", "3.6", "1200"],
+            ] if fields != "date,close" else [["2024-01-02", "3.55"], ["2024-01-03", "3.6"]]
+            cols = fields.split(",")
+        it = iter(rows)
+        cur = [None]
+        return SimpleNamespace(
+            error_code="0", error_msg="", fields=cols,
+            next=lambda: (cur.__setitem__(0, next(it, None)) or cur[0] is not None),
+            get_row_data=lambda: cur[0],
+        )
+
+    monkeypatch.setattr(bs, "query_history_k_data_plus", fake_query)
+    monkeypatch.setattr(valuation, "index_valuation", lambda code: pd.DataFrame(
+        {"pe": [12.3], "pb": [1.4]}, index=pd.to_datetime(["2024-01-01"])
+    ))
+
+    etf_df = BaoStockSource().fetch("510300", "2024-01-02", "2024-01-03", freq="1d", adjust="hfq")
+    assert etf_df.attrs.get("valuation") == "000300"
+    assert etf_df["pe"].iloc[-1] == pytest.approx(12.3)
+
+    stk_df = BaoStockSource().fetch("600519", "2024-01-02", "2024-01-03", freq="1d", adjust="hfq")
+    assert "valuation" not in stk_df.attrs
+    assert stk_df["pe"].iloc[0] == pytest.approx(20.5)
+
+
+def test_update_dataset_backfills_missing_valuation(tmp_path, monkeypatch):
+    from simplequant.data import SOURCES, library, update_dataset
+    from simplequant.paper import calendar as cal_mod
+
+    dates = pd.bdate_range("2025-01-02", periods=6)
+    full = pd.DataFrame({"open": 4.0, "high": 4.1, "low": 3.9, "close": 4.05, "volume": 1e6}, index=dates)
+    full.index.name = "datetime"
+
+    class FakeSrc:
+        def fetch(self, symbol, start, end, **kw):
+            out = full.loc[start:end].copy()
+            out.attrs["provider"] = "eastmoney+dividends"
+            return out
+
+    monkeypatch.setitem(SOURCES, "akshare", FakeSrc())
+    monkeypatch.setattr(cal_mod, "latest_expected_day", lambda cal: dates[-1])
+    monkeypatch.setattr(valuation, "index_valuation", lambda code: pd.DataFrame(
+        {"pe": [13.5], "pb": [1.6]}, index=pd.to_datetime(["2025-01-01"])
+    ))
+
+    old_meta = library.DatasetMeta(
+        id=library.make_id("akshare", "588000", "1d", "hfq", "2025-01-02", "2025-01-06"),
+        name="588000 科创50ETF", symbol="588000", source="akshare", freq="1d", adjust="hfq",
+        extra={"asset": "etf", "provider": "eastmoney+dividends"},
+    )
+    old_meta = library.save(full.iloc[:3], old_meta, tmp_path)
+
+    status, updated = update_dataset(old_meta, tmp_path, today="2025-01-10")
+    assert status == "updated"
+    assert updated.extra.get("valuation") == "000688"
+    loaded = library.load(updated.id, tmp_path)
+    assert loaded["pe"].notna().all() and loaded["pe"].iloc[0] == pytest.approx(13.5)

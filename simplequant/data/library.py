@@ -88,6 +88,17 @@ def list_datasets(lib_dir: Path = LIB_DIR) -> list[DatasetMeta]:
     return sorted(metas, key=lambda m: m.created, reverse=True)
 
 
+def _symbol_sort_key(m: DatasetMeta) -> tuple:
+    s = (m.symbol or "").strip()
+    num = (0, int(s), s) if s.isdigit() else (1, 0, s.lower())
+    return (num, m.freq, m.adjust, m.id)
+
+
+def sort_by_symbol(metas: list[DatasetMeta]) -> list[DatasetMeta]:
+    """按数字代码从小到大排序（非纯数字代码排在后面），同代码按周期、复权、id 稳定排序"""
+    return sorted(metas, key=_symbol_sort_key)
+
+
 def delete(dataset_id: str, lib_dir: Path = LIB_DIR) -> None:
     for ext in (".parquet", ".json"):
         (lib_dir / f"{dataset_id}{ext}").unlink(missing_ok=True)

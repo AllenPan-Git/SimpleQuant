@@ -293,7 +293,7 @@ async def test_data_merge_split_button(user: User, lib_dir):
 
 async def test_data_update_to_latest(user: User, lib_dir, monkeypatch):
     """「全部更新到最新」：在线下载的数据补到最近一个收盘日，对话框里写出前后区间"""
-    from simplequant.data import SOURCES
+    from simplequant.data import SOURCES, valuation
     from simplequant.paper import calendar as cal_mod
     full = make_prices(n=120, start="2025-01-02")
 
@@ -303,6 +303,7 @@ async def test_data_update_to_latest(user: User, lib_dir, monkeypatch):
             out.attrs.update(provider="eastmoney+dividends", adjust_method="ratio")
             return out
     monkeypatch.setitem(SOURCES, "akshare", Fake())
+    monkeypatch.setattr(valuation, "try_attach", lambda df, *a, **k: df)
     monkeypatch.setattr(cal_mod, "load_calendar", lambda *a, **k: full.index)
     monkeypatch.setattr(cal_mod, "latest_expected_day", lambda cal: full.index[-1])
     m = library.DatasetMeta(id=library.make_id("akshare", "510300", "1d", "hfq", "2025-01-02", "2025-03-31"),
@@ -2379,7 +2380,7 @@ async def test_settings_preset_and_save(user: User, monkeypatch, tmp_path):
 
 
 async def test_settings_hosted_quota(user: User, monkeypatch, tmp_path):
-    """托管模式：查询余量按权限展示；测试连接 0 消耗；来回切换预设自动记住各自的 key"""
+    """托管模式查询 AI 余量，测试连接不消耗额度，切换预设时保留各自的密钥。"""
     import simplequant.llm as llm
     from simplequant.llm.config import load_config as real_load, save_config as real_save
     path = tmp_path / "llm.json"
@@ -2389,11 +2390,9 @@ async def test_settings_hosted_quota(user: User, monkeypatch, tmp_path):
 
     def fake_quota(key, timeout=10.0, lang="zh"):
         calls.append(key)
-        if key == "sq-AIONLY":
-            return {"mode": "voucher", "ai_total": 100, "ai_left": 88, "pack_total": 0, "pack_left": 0}
         if key:
             return {"mode": "voucher", "ai_total": 100, "ai_left": 88, "pack_total": 3, "pack_left": 2}
-        return {"mode": "trial", "ai_total": 5, "ai_left": 4, "pack_total": 0, "pack_left": 0}
+        return {"mode": "trial", "ai_total": 5, "ai_left": 4}
 
     monkeypatch.setattr(llm, "query_quota", fake_quota)
     monkeypatch.setattr(llm, "ping", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("hosted test must not call ping")))
@@ -2403,23 +2402,24 @@ async def test_settings_hosted_quota(user: User, monkeypatch, tmp_path):
     await user.should_see("本次测试未消耗额度")
     await user.should_see("剩余 AI 次数 4 / 5 次")
     assert calls == [""]
-    # 纯 AI 码只显示 AI 次数，不提数据包
-    user.find(marker="llm_api_key").elements.pop().set_value("sq-AIONLY")
+    # 旧服务端仍可能返回数据包字段，界面只显示 AI 余量。
+    user.find(marker="llm_api_key").elements.pop().set_value("sq-AIVOUCHER")
     user.find(marker="llm_quota").click()
     await user.should_see("剩余 AI 次数 88 / 100 次")
     await user.should_not_see("剩余云端数据包下载")
+    await user.should_not_see(marker="set_go_cloud_pack")
     # 切到 DeepSeek 填自有 key，再切回 hosted 与 DeepSeek 时各自自动带出，无需重输
     user.find(marker="llm_preset").elements.pop().set_value("deepseek")
     assert user.find(marker="llm_api_key").elements.pop().value == ""
     user.find(marker="llm_api_key").elements.pop().set_value("sk-deepseek-key")
     user.find(marker="llm_preset").elements.pop().set_value("hosted")
-    assert user.find(marker="llm_api_key").elements.pop().value == "sq-AIONLY"
+    assert user.find(marker="llm_api_key").elements.pop().value == "sq-AIVOUCHER"
     user.find(marker="llm_preset").elements.pop().set_value("deepseek")
     assert user.find(marker="llm_api_key").elements.pop().value == "sk-deepseek-key"
     user.find(marker="llm_save").click()
     await user.should_see("已保存。")
     saved = real_load(path)
-    assert saved.preset_keys["hosted"] == "sq-AIONLY"
+    assert saved.preset_keys["hosted"] == "sq-AIVOUCHER"
     assert saved.preset_keys["deepseek"] == "sk-deepseek-key"
 
 
@@ -3890,55 +3890,42 @@ async def test_home_location_missing(user: User, loc_env, monkeypatch, tmp_path)
     await user.should_see(marker="home_loc_missing")
 
 
-async def test_data_cloud_pack_download_and_import(user: User, monkeypatch, tmp_path):
-    """数据页 → 选股数据 → 云端数据包：预填托管额度码、下载 zip 并调用 import_zip 入库，失败时显示提示"""
-    import pandas as pd
-    import simplequant.llm as llm
-    from simplequant.stocks.store import StockStore
+@pytest.mark.parametrize(("tab", "code"), [("stocks", "sh.600000"), ("cb", "sh.110001")])
+async def test_data_local_zip_export_and_import(user: User, lib_dir, monkeypatch, tmp_path, tab, code):
+    """选股与可转债本地数据包可从数据页导出，并导入另一份本地数据目录。"""
+    from simplequant import bonds
+    from simplequant.stocks import StockStore
     from gui import sel_panel
 
-    # 准备一个合法的选股数据包 zip
-    src = StockStore(tmp_path / "src_stocks")
-    (src.root / "daily").mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"close": [10.0]}).to_parquet(src.root / "daily" / "sh.600000.parquet")
-    (src.root / "manifest.json").write_text('{"sh.600000": "2026-11-20"}', encoding="utf-8")
-    pack_bytes = src.export_zip()
+    store_type = StockStore if tab == "stocks" else bonds.CBStore
+    src, dst = store_type(tmp_path / "source"), store_type(tmp_path / "destination")
+    bars = pd.DataFrame({"close": [10.0]})
+    relative_path = Path("daily") / f"{code}.parquet"
+    (src.root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+    bars.to_parquet(src.root / relative_path)
+    current = src
+    if tab == "stocks":
+        monkeypatch.setattr(sel_panel, "store", lambda: current)
+        monkeypatch.setattr(sel_panel, "universe_ready", lambda _: False)
+    else:
+        monkeypatch.setattr(bonds, "CBStore", lambda: current)
+    got = {}
+    monkeypatch.setattr(user.download, "content", lambda data, name, mime: got.update(data=data, name=name, mime=mime))
 
-    dst = StockStore(tmp_path / "dst_stocks")
-    monkeypatch.setattr(sel_panel, "store", lambda: dst)
-    monkeypatch.setattr(llm, "load_config", lambda: llm.LLMConfig.from_preset("hosted", api_key="sq-PREFILL1"))
+    await user.open(f"/data?tab={tab}")
+    user.find(marker=f"pack_exp_{tab}").elements.pop().open()
+    user.find(marker=f"pack_export_{tab}").click()
+    assert await _wait(lambda: "data" in got)
+    assert got["name"].startswith(f"simplequant_{tab}_") and got["name"].endswith(".zip")
+    assert got["mime"] == "application/zip"
 
-    monkeypatch.setattr(llm, "list_cloud_packs", lambda timeout=10.0, lang="zh": {})
-    monkeypatch.setattr(llm, "get_imported_cloud_pack", lambda pack, cache_dir=None: None)
-    monkeypatch.setattr(llm, "record_imported_cloud_pack", lambda *a, **kw: None)
-
-    seen = []
-
-    def fake_dl(code, pack, dest, on_progress=None, timeout=120.0, lang="zh", meta_out=None):
-        seen.append((code, pack))
-        if code == "sq-BADCODE":
-            raise llm.HostedError("额度码无效，请核对后重试。", status=401, code="invalid_voucher")
-        if on_progress:
-            on_progress(len(pack_bytes), len(pack_bytes))
-        dest.write_bytes(pack_bytes)
-        return dest, 2
-
-    monkeypatch.setattr(llm, "download_cloud_pack", fake_dl)
-
-    await user.open("/data?tab=stocks")
-    await settle()
-    # 自动预填已保存的托管额度码，且支持手动改为其他数据包下载码
-    assert user.find(marker="cloud_pack_code_stocks").elements.pop().value == "sq-PREFILL1"
-    user.find(marker="cloud_pack_code_stocks").elements.pop().set_value("sq-PACK1111")
-    user.find(marker="cloud_pack_btn_stocks").click()
-    await user.should_see("已导入云端数据包，共 1 只标的（该额度码剩余数据包下载次数：2）", retries=20)
-    assert seen == [("sq-PACK1111", "stocks")]
-    assert (dst.root / "daily" / "sh.600000.parquet").exists()
-
-    # 无效额度码显示错误提示
-    user.find(marker="cloud_pack_code_stocks").elements.pop().set_value("sq-BADCODE")
-    user.find(marker="cloud_pack_btn_stocks").click()
-    await user.should_see("额度码无效，请核对后重试。", retries=20)
+    current = dst
+    await user.open(f"/data?tab={tab}")
+    user.find(marker=f"pack_exp_{tab}").elements.pop().open()
+    uploader = user.find(marker=f"pack_import_{tab}").elements.pop()
+    await uploader.handle_uploads([uploader.SmallFileUpload(got["name"], got["mime"], got["data"])])
+    await user.should_see("已导入 1 只标的的数据。")
+    pd.testing.assert_frame_equal(pd.read_parquet(dst.root / relative_path), bars)
 
 
 async def test_cloud_dialog_go_settings(user: User, lib_dir):
@@ -3996,8 +3983,8 @@ async def test_data_and_allocation_lazy_render_on_switch(user: User, lib_dir, mo
     await user.should_see(marker="al_add_kind")
 
 
-async def test_data_empty_guide_and_cloud_dialog(user: User, monkeypatch, tmp_path):
-    """选股与可转债数据页在本地无数据时展示预计耗时、限额说明与云端离线包温和入口（待办 71）"""
+async def test_data_empty_guide(user: User, monkeypatch, tmp_path):
+    """空数据页显示免费接口的预计耗时与断点续传说明。"""
     from simplequant.stocks import StockStore
     from simplequant.bonds import CBStore
     from gui import sel_panel
@@ -4009,13 +3996,14 @@ async def test_data_empty_guide_and_cloud_dialog(user: User, monkeypatch, tmp_pa
     await user.open("/data?tab=stocks")
     await user.should_see(marker="sp_empty_guide")
     await user.should_see("10–20 分钟")
-    user.find(marker="sp_empty_cloud_btn").click()
-    await user.should_see(marker="cloud_dialog")
+    await user.should_see("断点续传")
+    await user.should_not_see(marker="sp_empty_cloud_btn")
 
     await user.open("/data?tab=cb")
     await user.should_see(marker="cb_empty_guide")
     await user.should_see("6–10 分钟")
-    await user.should_see(marker="cb_empty_cloud_btn")
+    await user.should_see("断点续传")
+    await user.should_not_see(marker="cb_empty_cloud_btn")
 
 
 async def test_home_market_temp_hidden_when_empty(user: User, lib_dir, monkeypatch, tmp_path):
@@ -4079,18 +4067,36 @@ async def test_home_market_temp_displays_and_refreshes(user: User, lib_dir, monk
     assert await _wait(lambda: refreshed["val"] == 1 and refreshed["rates"] == 1, n=200)
 
 
-async def test_cloud_dialog_go_pack_after_close(user: User, lib_dir):
-    """云端托管弹窗点「去下载数据包」：dlg.close() 销毁弹窗后仍能正常跳转到 /data，不报 RuntimeError"""
+async def test_cloud_dialog_ai_quota_and_save(user: User, lib_dir, monkeypatch, tmp_path):
+    """侧栏弹窗可查询和启用 AI 额度码，兼容仍包含旧字段的服务端响应。"""
+    from simplequant import llm
+    from simplequant.llm.config import load_config, save_config
+
+    path = tmp_path / "llm.json"
+    monkeypatch.setattr(llm, "load_config", lambda: load_config(path))
+    monkeypatch.setattr(llm, "save_config", lambda cfg: save_config(cfg, path))
+    quota = {"mode": "voucher", "ai_total": 50, "ai_left": 31, "pack_total": 3, "pack_left": 2}
+    monkeypatch.setattr(llm, "query_quota", lambda *_: quota)
+
     await user.open("/")
     user.find(marker="nav_cloud").click()
     await user.should_see(marker="cloud_dialog")
+    await user.should_not_see(marker="cloud_go_pack_stocks")
+    await user.should_not_see(marker="cloud_go_pack_cb")
     user.find(marker="cloud_voucher_input").type("sq-test-code")
-    user.find(marker="cloud_go_pack_stocks").click()
-    await settle()
-    assert state.STATE.get("data_tab") == "stocks"
-    assert state.STATE.get("open_pack") is None        # 已跳转到 /data 并消费掉 open_pack
-    await user.should_not_see(marker="cloud_dialog")
-    await user.should_see(marker="cloud_pack_btn_stocks")
+    user.find(marker="cloud_check_quota").click()
+    await user.should_see("剩余 AI 次数 31 / 50 次")
+    await user.should_not_see("剩余云端数据包下载")
+    assert load_config(path) is None
+
+    user.find(marker="cloud_apply").click()
+    await user.should_see("已保存托管配置并切换至云端托管接口。")
+    cfg = load_config(path)
+    assert cfg.preset == "hosted" and cfg.api_key == "sq-test-code"
+
+    await user.open("/")
+    await user.should_see("AI 托管剩余 31 次")
+    await user.should_not_see("数据包 2 次")
 
 
 def test_navigate_without_slot_context_is_noop():

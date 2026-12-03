@@ -668,3 +668,15 @@ def test_download_replaces_older_dataset_it_covers(tmp_path, monkeypatch):
     latest = fetch_to_library("akshare", "510300", "2025-01-02", "2025-10-20", adjust="hfq", asset="etf")
     assert {m.id for m in library.list_datasets()} == {latest.id, qfq.id}
     assert library.resolve(a.id) == latest.id and library.resolve(new.id) == latest.id
+
+
+def test_sort_by_symbol_stable_across_updates():
+    metas = [
+        library.DatasetMeta(id="id4", name="科创50", symbol="588000", source="akshare", freq="1d", adjust="hfq", created="2026-12-03"),
+        library.DatasetMeta(id="id3", name="自定义", symbol="AAPL", source="csv", freq="1d", adjust="", created="2026-12-02"),
+        library.DatasetMeta(id="id2", name="创业板", symbol="159915", source="akshare", freq="1d", adjust="hfq", created="2026-12-01"),
+        library.DatasetMeta(id="id1", name="沪深300", symbol="000300", source="akshare", freq="1d", adjust="hfq", created="2026-12-03"),
+        library.DatasetMeta(id="id5", name="沪深300ETF", symbol="510300", source="akshare", freq="1d", adjust="hfq", created="2026-11-30"),
+    ]
+    ordered = [m.symbol for m in library.sort_by_symbol(metas)]
+    assert ordered == ["000300", "159915", "510300", "588000", "AAPL"]

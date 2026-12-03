@@ -207,7 +207,6 @@ def build_cb_panel(store: CBStore, start: str, end: str) -> Panel:
     rc = fields["raw_close"]
     fields["raw_preclose"] = rc.shift(1)
     fields["amount"] = fields["volume"] * rc
-    fields["turnover"] = rc * np.nan
     fields["pct_chg"] = (rc / fields["raw_preclose"] - 1) * 100
     fields["premium"] = (rc / fields["conv_value"] - 1) * 100
     fields["bond_premium"] = (rc / fields["bond_value"] - 1) * 100
@@ -223,6 +222,32 @@ def build_cb_panel(store: CBStore, start: str, end: str) -> Panel:
     issue = info_r["issue_size"].fillna(lst["issue_size"].reindex(codes)).astype(float)
     fields["issue_size"] = pd.DataFrame(np.repeat(issue.values[None, :], len(calendar), axis=0),
                                         index=calendar, columns=codes)
+    has_sse = store.has_sse_conv()
+    sse_by_code = {}
+    if has_sse:
+        sse_df = store.load_sse_conv()
+        if len(sse_df):
+            for c, grp in sse_df.groupby("code"):
+                sse_by_code[c] = grp.drop_duplicates("date", keep="last").set_index("date")["conv_rate"].sort_index()
+    for c in codes:
+        if c.startswith("11"):
+            if not has_sse:
+                continue
+            s = sse_by_code.get(c)
+            rate = (s.reindex(calendar).ffill().fillna(0.0).clip(0.0, 100.0)
+                    if s is not None else pd.Series(0.0, index=calendar))
+            rem = fields["issue_size"][c] * (1.0 - rate / 100.0)
+            fields["remain_size"][c] = rem.where(rem > 0)
+        elif c.startswith("12"):
+            rem = fields["remain_size"][c].ffill()
+            fv = rem.first_valid_index()
+            if fv is not None:
+                rem.loc[:fv] = rem.loc[:fv].fillna(fields["issue_size"][c])
+            else:
+                rem = fields["issue_size"][c].where(rc[c].notna())
+            fields["remain_size"][c] = rem.where(rem > 0)
+    fields["turnover"] = (fields["volume"] / (fields["remain_size"] * 1e4)).where(
+        (fields["remain_size"] > 0) & (fields["volume"] >= 0))
     rating = info_r["rating"].fillna(lst["rating"].reindex(codes)).map(rating_score)
     fields["rating_score"] = pd.DataFrame(np.repeat(rating.values[None, :], len(calendar), axis=0),
                                           index=calendar, columns=codes)

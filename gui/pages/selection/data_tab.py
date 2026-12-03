@@ -2,21 +2,19 @@
 
 import datetime as dt
 import os
-import tempfile
 import time
 from pathlib import Path
 
 import pandas as pd
 from nicegui import background_tasks, run, ui
 
-from simplequant import llm
 from simplequant.stocks import UNIVERSES, today
 from simplequant.stocks import universe as U
 from simplequant.stocks.store import DAILY_LIMIT
-from gui.common import t, p, lang
+from gui.common import t, p
 from gui.components import metric_tile
 from gui.widgets import hint, notice, Progress
-from gui import sel_panel, cloud_ui
+from gui import sel_panel
 
 
 # 按目录 / 元数据 mtime 缓存统计结果：切回数据页或切换股票池时无需重复扫盘，目录内文件增删改时自动失效
@@ -95,7 +93,7 @@ def _risk_requests_cached(st, universe: str, year: int) -> int:
 
 # ================= 数据 =================
 def _empty_data_guide(universe: str):
-    """本地尚无选股/可转债数据时的耗时预期与云端离线包温和引导（待办 71）"""
+    """说明首次下载的预计耗时与断点续传方式。"""
     eta_map = {
         "hs300": "sp.empty_eta_hs300",
         "zz500": "sp.empty_eta_zz500",
@@ -107,10 +105,6 @@ def _empty_data_guide(universe: str):
     with ui.column().classes("w-full gap-2 py-3 px-4 sq-note").mark(f"{tag}_empty_guide"):
         ui.label(t("sp.no_data")).classes("text-sm font-semibold")
         ui.label(t(eta_key)).classes("text-sm sq-muted leading-relaxed")
-        ui.button(
-            t("sp.empty_cloud_btn"), icon="cloud_download",
-            on_click=lambda: cloud_ui.open_cloud_dialog(),
-        ).props("outline dense no-caps").classes("self-start mt-1 px-3").mark(f"{tag}_empty_cloud_btn")
 
 
 def _data_tab(SP, ctx, reload_all, universe: str | None = None):
@@ -238,154 +232,38 @@ def _data_tab(SP, ctx, reload_all, universe: str | None = None):
         btn = ui.button(t("sp.download"), icon="download", on_click=download).props("unelevated no-caps") \
             .classes("self-start").mark("sp_download")
 
-    _pack_section(SP, st, "stocks", _reload)
+    _local_pack_section(st, "stocks", _reload)
 
 
-def _pack_section(SP, st, pack_name: str, reload_all, default_open: bool = False):
-    """云端数据包一键下载导入 + 本地 zip 导入（股票 / 可转债共用）"""
-    from gui import cloud_ui, state
-
-    cfg = llm.load_config()
-    saved_code = str(state.STATE.pop("pack_code", "") or "").strip()
-    if not saved_code and cfg:
-        saved_code = (cfg.preset_keys or {}).get("hosted", "") or (cfg.api_key if cfg.preset == "hosted" else "")
-    local_rec = llm.get_imported_cloud_pack(pack_name)
-    force_open = bool(state.STATE.pop("open_pack", False))
-    exp_open = default_open or bool(saved_code) or force_open
-
-    with ui.expansion(t("sp.pack"), icon="folder_zip", value=exp_open) \
-            .classes("w-full q-card").mark(f"pack_exp_{pack_name}"):
-        ui.label(t("sp.cloud_pack_title")).classes("font-medium text-sm")
-        ui.label(t("sp.cloud_pack_note")).classes("sq-muted text-sm")
-        if local_rec and (local_rec.get("uploaded") or local_rec.get("imported_at")):
-            ver_date = str(local_rec.get("uploaded") or local_rec.get("imported_at"))[:10]
-            ui.label(t("sp.cloud_pack_local_ver", date=ver_date)).classes("sq-muted text-xs")
-        with ui.row().classes("w-full items-center gap-3 flex-wrap"):
-            code_in = ui.input(t("sp.cloud_pack_code"), value=saved_code, placeholder="sq-...") \
-                .props("outlined dense").classes("w-64").mark(f"cloud_pack_code_{pack_name}")
-            c_btn = ui.button(t("sp.cloud_pack_btn"), icon="cloud_download").props("unelevated no-caps") \
-                .mark(f"cloud_pack_btn_{pack_name}")
-            ui.link(t("set.cloud_link"), "https://simplequant.org/#cloud", new_tab=True) \
-                .classes("text-xs sq-muted").mark(f"link:cloud_{pack_name}")
-        c_prog = Progress()
-        c_out = ui.column().classes("w-full")
-
-        async def download_cloud(force: bool = False):
-            code = (code_in.value or "").strip()
-            c_out.clear()
-            if not code:
-                msg = t("sp.cloud_pack_need_code")
-                ui.notify(msg, type="warning")
-                with c_out:
-                    notice(msg, "warning", "warning")
-                code_in.run_method("focus")
-                return
-            c_btn.disable()
-            c_prog.start()
-
-            def on_prog(done, total):
-                if total > 0:
-                    c_prog.set(done / total,
-                               t("sp.cloud_pack_downloading", done=f"{done / 1e6:.1f}", total=f"{total / 1e6:.1f}"))
-                else:
-                    c_prog.set(0, t("sp.cloud_pack_downloading_unknown", done=f"{done / 1e6:.1f}"))
-
-            # 先核对云端版本：若本机已导入同一版本且非强制重下，直接提示无需重复下载
-            remote_info: dict = {}
+def _local_pack_section(st, pack_name: str, reload_all):
+    """导出和导入本地 ZIP 数据包（股票 / 可转债共用）。"""
+    with ui.expansion(t("sp.pack"), icon="folder_zip").classes("w-full q-card").mark(f"pack_exp_{pack_name}"):
+        async def export_zip():
+            export_btn.disable()
             try:
-                packs = await run.io_bound(llm.list_cloud_packs, 8.0, lang())
-                if isinstance(packs, dict) and isinstance(packs.get(pack_name), dict):
-                    remote_info = packs[pack_name]
-            except Exception:  # noqa: BLE001 - 版本查询失败不阻断实际下载
-                remote_info = {}
-
-            local_now = llm.get_imported_cloud_pack(pack_name) or {}
-            local_ver = (local_now.get("version") or "").strip()
-            remote_ver = (remote_info.get("version") or "").strip()
-            remote_uploaded = (remote_info.get("uploaded") or "").strip()
-
-            if not force and local_ver and remote_ver and local_ver == remote_ver:
-                c_prog.stop()
-                if not c_btn.is_deleted:
-                    c_btn.enable()
-                if not c_out.is_deleted:
-                    date_str = remote_uploaded[:10] if remote_uploaded else ""
-                    info_txt = (t("sp.cloud_pack_uptodate", date=date_str) if date_str
-                                else t("sp.cloud_pack_uptodate_nodate"))
-                    with c_out:
-                        notice(info_txt, "info", "info")
-                        ui.button(t("sp.cloud_pack_redl_btn"), icon="refresh",
-                                  on_click=lambda: download_cloud(force=True)) \
-                            .props("outline dense no-caps").classes("mt-1 self-start") \
-                            .mark(f"cloud_pack_redl_{pack_name}")
-                return
-
-            meta: dict = {}
-
-            def work():
-                with tempfile.TemporaryDirectory(prefix="sq_pack_") as td:
-                    zpath = Path(td) / f"{pack_name}.zip"
-                    _, left = llm.download_cloud_pack(
-                        code, pack_name, zpath, on_progress=on_prog, lang=lang(), meta_out=meta
-                    )
-                    c_prog.set(1.0, t("sp.cloud_pack_importing"))
-                    n = st.import_zip(zpath)
-                    ver = meta.get("version") or remote_ver
-                    if ver or remote_uploaded:
-                        llm.record_imported_cloud_pack(pack_name, version=ver, uploaded=remote_uploaded)
-                    quota = None
-                    try:
-                        quota = llm.query_quota(code, timeout=8.0, lang=lang())
-                    except Exception:  # noqa: BLE001 - 余量刷新失败不影响数据包导入结果
-                        quota = None
-                    return n, left, quota
-
-            try:
-                n, left, quota = await run.io_bound(work)
-                cloud_ui.invalidate_quota()
-                cloud_ui.remember_voucher_if_ai(code, quota)
-                if c_out.is_deleted:
-                    return
-                deducted = meta.get("deducted", True)
-                if left is not None and not deducted:
-                    msg = t("sp.cloud_pack_done_redl", n=n, left=left)
-                elif left is not None:
-                    msg = t("sp.cloud_pack_done_left", n=n, left=left)
-                else:
-                    msg = t("sp.cloud_pack_done", n=n)
-                ui.notify(msg, type="positive")
-            except llm.HostedError as ex:
-                if c_out.is_deleted:
-                    return
-                with c_out:
-                    notice(str(ex), "error", "error")
-                return
+                data = await run.io_bound(st.export_zip)
+                if not export_btn.is_deleted:
+                    ui.download.content(data, f"simplequant_{pack_name}_{today()}.zip", "application/zip")
             except Exception as ex:  # noqa: BLE001
-                if c_out.is_deleted:
-                    return
-                with c_out:
-                    notice(f"{type(ex).__name__}: {ex}", "error", "error")
-                return
-            finally:
-                c_prog.stop()
-                if not c_btn.is_deleted:
-                    c_btn.enable()
-            reload_all()
-
-        c_btn.on_click(lambda: download_cloud(force=False))
-
-        ui.separator().classes("q-my-sm")
-        with ui.column().classes("gap-2 w-full"):
-            async def on_zip(e):
-                import io
-                try:
-                    n = st.import_zip(io.BytesIO(await e.file.read()))
-                    ui.notify(t("sp.pack_imported", n=n), type="positive")
-                    reload_all()
-                except Exception as ex:  # noqa: BLE001
+                if not export_btn.is_deleted:
                     ui.notify(f"{type(ex).__name__}: {ex}", type="negative", multi_line=True)
-            ui.upload(label=t("sp.pack_import"), auto_upload=True, on_upload=on_zip) \
-                .props("accept=.zip flat bordered").classes("w-full")
+            finally:
+                if not export_btn.is_deleted:
+                    export_btn.enable()
+
+        async def on_zip(e):
+            import io
+            try:
+                n = st.import_zip(io.BytesIO(await e.file.read()))
+                ui.notify(t("sp.pack_imported", n=n), type="positive")
+                reload_all()
+            except Exception as ex:  # noqa: BLE001
+                ui.notify(f"{type(ex).__name__}: {ex}", type="negative", multi_line=True)
+
+        export_btn = ui.button(t("sp.pack_export"), icon="download", on_click=export_zip) \
+            .props("outline no-caps").mark(f"pack_export_{pack_name}")
+        ui.upload(label=t("sp.pack_import"), auto_upload=True, on_upload=on_zip) \
+            .props("accept=.zip flat bordered").classes("w-full").mark(f"pack_import_{pack_name}")
 
 
 def _cb_data_tab(SP, ctx, reload_all):
@@ -416,7 +294,7 @@ def _cb_data_tab(SP, ctx, reload_all):
         prog = Progress()
         out = ui.column().classes("w-full")
         steps = {"list": t("cb.step_list"), "info": t("cb.step_info"), "index": t("cb.step_index"),
-                 "daily": t("cb.step_daily")}
+                 "daily": t("cb.step_daily"), "sse_conv": t("cb.step_sse_conv")}
 
         async def download():
             D["cb_start"] = d_start.value
@@ -453,7 +331,7 @@ def _cb_data_tab(SP, ctx, reload_all):
         btn = ui.button(t("sp.download"), icon="download", on_click=download).props("unelevated no-caps") \
             .classes("self-start").mark("cb_download")
 
-    _pack_section(SP, st, "cb", _reload)
+    _local_pack_section(st, "cb", _reload)
 
     with ui.expansion(t("cb.rules"), icon="rule").classes("w-full q-card") as rules_exp:
         rules_box = ui.column().classes("w-full")

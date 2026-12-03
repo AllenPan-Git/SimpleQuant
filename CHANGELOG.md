@@ -5,6 +5,20 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 3.11.0（2026-12-03）
+
+### 更新内容
+- 调整：下架软件内「云端离线数据包下载」入口与引导文案，保留本地 ZIP 数据包导出/导入及 AI 云端托管服务
+- 新增：可转债数据支持按年拉取上交所转股比例以补齐沪深可转债历史剩余规模（`remain_size`）和换手率（`turnover`），开放 `turn20`（20 日平均换手率）因子用于可转债选股
+- 改进：扩展中证 1000、创业板指、科创 50、中证 A500 等常见宽基 ETF / 指数的乐咕乐股 PE/PB 估值支持，BaoStock 宽基 ETF 日线与「更新到最新」自动补齐缺失的估值列
+- 改进：择时、资产配置与模拟盘新建账户中的本地数据下拉列表按数字代码从小到大排序
+
+### Changes
+- Changed: removed the in-app cloud offline data pack download entry and prompts while keeping local ZIP export/import and AI cloud hosting
+- Added: fetch annual SSE conversion ratios to populate historical remaining size (`remain_size`) and turnover (`turnover`) for convertible bonds, and enable the `turn20` (20-day average turnover) factor for convertible-bond selection
+- Improved: expanded Legulegu P/E and P/B valuation support to CSI 1000, ChiNext, STAR 50, and CSI A500 broad-index ETFs/indices, and automatically backfill missing valuation columns in BaoStock broad-index ETF daily bars and "Update to latest"
+- Improved: sorted local dataset dropdowns by numeric symbol in timing, allocation, and new paper-account forms
+
 ## 3.10.1（2026-12-02）
 
 ### 更新内容

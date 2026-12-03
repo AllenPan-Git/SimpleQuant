@@ -67,7 +67,7 @@ def data_files(universe: str, store: StockStore | None = None) -> list:
     """数据有更新时这些文件会变（界面用来让缓存的面板失效）"""
     if kind(universe) == "cb":
         root = _cb_store().root
-        return [root / "manifest.json", root / "info.parquet", root / "index.parquet"]
+        return [root / "manifest.json", root / "info.parquet", root / "index.parquet", root / "sse_conv.parquet"]
     st = store or StockStore()
     return [st.root / "manifest.json", st.root / "universe" / f"{universe}.parquet",
             st.root / "index" / f"{UNIVERSES[universe]['index']}.parquet",

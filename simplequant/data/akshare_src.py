@@ -24,7 +24,7 @@ class AKShareSource(DataSource):
                     "ETF 由不复权价与新浪累计分红计算（份额拆分或折算按当天价格跳空推算比例）。东方财富自带的复权价是加法复权，"
                     "涨跌幅会被压缩，只在取不到复权因子时使用。"
                     "指数优先使用新浪财经，中证指数官网备用。数据库中记录每份数据实际使用的接口。"
-                    "沪深300、中证500 等常见宽基 ETF / 指数附带指数的市盈率、市净率（乐咕乐股，每月更新），可用于估值百分位条件。",
+                    "沪深300、中证500、中证1000、创业板指、科创50、中证A500 等常见宽基 ETF / 指数附带指数的市盈率、市净率（乐咕乐股，每月更新），可用于估值百分位条件。",
                     "ETFs and stocks use Eastmoney daily bars first. If Eastmoney is unreachable, "
                     "Sina Finance is used instead, and directly for the next 15 minutes. Adjustment is always proportional "
                     "(dividends reinvested, matching BaoStock and stock selection): stocks are raw prices × BaoStock adjustment "
@@ -32,7 +32,7 @@ class AKShareSource(DataSource):
                     "the price gap). Eastmoney's own adjusted prices are additive and compress percentage moves, so they are used "
                     "only when the factors are unavailable. Indices use Sina Finance first, with the CSI website as a fallback. "
                     "The library records which interface each dataset came from. "
-                    "Common broad-index ETFs / indices such as CSI 300 and CSI 500 also get the index P/E and P/B "
+                    "Common broad-index ETFs / indices such as CSI 300, CSI 500, CSI 1000, ChiNext, STAR 50 and CSI A500 also get the index P/E and P/B "
                     "(Legulegu, updated monthly) for valuation-percentile conditions.")
 
     def fetch(self, symbol, start, end, freq="1d", adjust="hfq", asset="etf", ratio=True, **kwargs):

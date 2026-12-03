@@ -144,7 +144,7 @@ def _new_account_form(PP, run_accounts, redraw):
                 ui.select(opts, label=t("bt.pick_strategy"), value=choice,
                           on_change=lambda e: (PP.__setitem__("strategy", e.value), draw())) \
                     .props(DENSE).classes("w-full").mark("pp_strategy")
-                metas = [m for m in library.list_datasets() if m.freq == "1d" and m.source in ("akshare", "baostock")]
+                metas = library.sort_by_symbol([m for m in library.list_datasets() if m.freq == "1d" and m.source in ("akshare", "baostock")])
                 by_id = {m.id: m for m in metas}
                 if choice == "backtest" and any(i not in by_id for i in PP["assets"]):
                     PP["assets"] = []

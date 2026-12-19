@@ -5,6 +5,20 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 4.0.0（2026-12-19）
+
+### 更新内容
+- 新增：首页与左侧栏新增「AI 研究（`/research`）」一句话全链路研究工作流，覆盖择时、多因子选股（含新建自定义因子静态检查、代码明文确认与防过长截断）及可转债，自动完成规划、本机数据核对、回测、可信度体检与 AI 研报评审，支持切页保留、记入首页「最近的报告」、一键保存策略及导出 `.md` 研究报告 / `.sqplan` 方案
+- 新增：托管 AI 专属「深度迭代优化（V1 → V2 对照）」与云端精选研究专题热加载，基于 V1 策略与可信度体检由云端诊病处方库生成克制修订版并执行同口径对照回测，输出 V1 vs V2 核心指标对比表与客观研判结论（支持一键采纳 V2 或保留 V1）
+- 新增：回测报告新增最大回撤持续时间（含截至期末未修复标注）与年度/月度周期收益拆分等扩展统计
+- 改进：统一首页与 AI 研究页示例按钮为研报风细线小标签，并对齐 AI 研究与择时/选股/可转债工作台的默认资金费率、切片与预热口径
+
+### Changes
+- Added: new end-to-end "AI Research (`/research`)" workflow accessible from both Home and the sidebar, covering timing, multi-factor stock selection (with static checks and explicit confirmation before saving/running new custom factors), and convertible bonds; automates planning, local data readiness checks, backtesting, credibility audits, and AI review with cross-page session persistence, Recent reports integration, strategy saving, and `.md` / `.sqplan` export
+- Added: hosted-only "Deep Iteration (V1 → V2 Comparison)" and live cloud research topics, generating disciplined V2 revisions from cloud diagnostics under identical data/cost settings with side-by-side metrics and candid adoption verdicts
+- Added: max drawdown duration (with unrecovered-at-end flag) and period-breakdown return statistics in backtest reports
+- Improved: unified example buttons to match the editorial hairline style, and aligned default broker, slicing, and warmup conventions between AI Research and the Timing/Selection workbenches
+
 ## 3.11.1（2026-12-03）
 
 ### 更新内容

@@ -243,6 +243,11 @@ code, pre {{ font-family: var(--sq-mono); }}
 .sq-chip .v {{ font-size: 14px; border-bottom: 1px dotted var(--sq-faint); }}
 .sq-chip:hover .v {{ border-bottom: 1px solid var(--sq-red); color: var(--sq-red); }}
 .sq-chip-row-wrap {{ flex-wrap: wrap; }}
+.sq-ex-chip {{ border: 1px solid var(--sq-border); border-radius: 2px; color: var(--sq-text2); background: transparent;
+  font-size: 12px; padding: 2px 10px; min-height: 26px; line-height: 1.4; font-weight: 400;
+  transition: color .15s, border-color .15s, background-color .15s; }}
+.sq-ex-chip:hover {{ border-color: var(--sq-red); color: var(--sq-red);
+  background: color-mix(in srgb, var(--sq-red) 6%, transparent); }}
 .sq-setup-row {{ scroll-margin-top: 12px; }}
 
 /* 设置区右侧的操作按钮：设置展开、表单很长时吸在窗口上沿 */

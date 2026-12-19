@@ -458,3 +458,22 @@ def batch_scatter(df: pd.DataFrame, lang: str = "zh") -> go.Figure:
     fig.update_xaxes(title=tr("chart.batch_x", lang) + " (%)", zeroline=True, range=[lo - pad, hi + pad])
     fig.update_yaxes(title=tr("chart.batch_y", lang) + " (%)", zeroline=True, range=[lo - pad, hi + pad])
     return fig
+
+
+def rolling_12m_chart(roll: dict, lang: str = "zh", benchmark_label: str | None = None) -> go.Figure:
+    """滚动 12 个月收益率曲线"""
+    s = roll["series"]
+    bs = roll.get("benchmark")
+    fig = go.Figure()
+    x = _x(s.index, False)
+    fig.add_trace(go.Scatter(x=x, y=s.values, name=tr("chart.rolling_12m", lang),
+                             line=dict(color=STRATEGY, width=2), hovertemplate="%{y:.2%}"))
+    if bs is not None and not bs.empty:
+        fig.add_trace(go.Scatter(x=_x(bs.index, False), y=bs.values,
+                                 name=benchmark_label or tr("chart.benchmark", lang),
+                                 line=dict(color=BENCHMARK, width=1.5, dash="dot"),
+                                 hovertemplate="%{y:.2%}"))
+    fig.add_hline(y=0, line_width=1, line_dash="dash", line_color=BENCHMARK)
+    fig.update_yaxes(tickformat=".0%")
+    _gapless(fig, s.index, False)
+    return _layout(fig, 320)

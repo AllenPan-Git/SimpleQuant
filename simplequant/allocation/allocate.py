@@ -135,7 +135,8 @@ def checks(profile_level: int, max_dd: float, res: pf.PortfolioResult, shifted: 
     risk = res.stats.get("risk", 0)
     if risk > profile_level:
         out.append({"level": "warn", "key": "alloc.risk_over", "args": {"r": f"R{risk}", "c": f"C{profile_level}"}})
-    top = res.contrib.loc[res.contrib["risk_contrib"].idxmax()] if len(res.contrib) else None
+    rc = res.contrib["risk_contrib"].dropna() if len(res.contrib) else pd.Series(dtype=float)
+    top = res.contrib.loc[rc.idxmax()] if len(rc) else None
     if top is not None and len(res.contrib) > 1 and top["risk_contrib"] > 0.6:
         out.append({"level": "note", "key": "alloc.risk_concentrated",
                     "args": {"name": (names or {}).get(top["id"], top["id"]), "w": float(top["weight"]), "rc": float(top["risk_contrib"])}})

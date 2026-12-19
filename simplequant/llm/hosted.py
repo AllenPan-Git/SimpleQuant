@@ -161,3 +161,53 @@ def query_quota(api_key: str = "", timeout: float = 10.0, lang: str = "zh") -> d
         raise HostedError(_friendly_error(e.code, code, msg, lang), status=e.code, code=code) from e
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise HostedError(pick(L(f"无法连接云端托管服务：{e}", f"Unable to reach hosted service: {e}"), lang)) from e
+
+
+def _post_json(path: str, payload: dict, api_key: str = "", timeout: float = 120.0, lang: str = "zh") -> dict:
+    """调用云端托管 JSON 接口并统一转换鉴权/额度错误。"""
+    token = hosted_token(api_key)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{api_root()}{path}",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "SimpleQuant",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        code, msg = _parse_err_body(e.read())
+        raise HostedError(_friendly_error(e.code, code, msg, lang), status=e.code, code=code) from e
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise HostedError(pick(L(f"无法连接云端托管服务：{e}", f"Unable to reach hosted service: {e}"), lang)) from e
+
+
+def deep_iterate(payload: dict, api_key: str = "", timeout: float = 120.0, lang: str = "zh") -> dict:
+    """云端托管专属：基于 V1 策略与可信度体检生成 V2 修订草案。"""
+    return _post_json("/v1/ai/research/iterate", payload, api_key=api_key, timeout=timeout, lang=lang)
+
+
+def deep_compare(payload: dict, api_key: str = "", timeout: float = 90.0, lang: str = "zh") -> dict:
+    """云端托管专属：对比 V1 与 V2 实测结果并出具结论。"""
+    return _post_json("/v1/ai/research/compare", payload, api_key=api_key, timeout=timeout, lang=lang)
+
+
+def fetch_research_topics(timeout: float = 5.0) -> list[dict]:
+    """拉取云端精选研究专题；离线或异常时返回空列表。"""
+    req = urllib.request.Request(
+        f"{api_root()}/v1/research/topics",
+        headers={"User-Agent": "SimpleQuant"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            topics = data.get("topics")
+            return list(topics) if isinstance(topics, list) else []
+    except Exception:  # noqa: BLE001
+        return []

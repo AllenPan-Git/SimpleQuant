@@ -54,6 +54,8 @@ def page():
 
         _market_temp_bar(metas)
 
+        _research_card()
+
         if len(accounts) >= 2:
             _section(t("home.accounts"), t("home.accounts_note"))
             accounts_table(accounts, _open_account, rows=rows)
@@ -665,6 +667,36 @@ def _market_temp_bar(metas: list):
         render(snap)
 
     ui.timer(0.05, load, once=True)
+
+
+def _research_card():
+    """首页「一句话全链路 AI 研究」主入口卡片"""
+    def go(text: str | None = None):
+        val = (text if text is not None else (inp.value or "")).strip()
+        if val:
+            state.STATE["research_pending_prompt"] = val
+        ui.navigate.to("/research")
+
+    with ui.card().classes("w-full gap-3 sq-card-flat mt-4").mark("home_research_card"):
+        with ui.row().classes("w-full items-baseline justify-between gap-2 flex-wrap"):
+            with ui.column().classes("gap-0"):
+                ui.label(t("res.home_eyebrow")).classes("sq-eyebrow")
+                ui.label(t("res.home_title")).classes("sq-serif text-xl font-semibold")
+            ui.label(t("res.quota_note")).classes("sq-muted text-xs")
+        ui.label(t("res.home_body")).classes("text-sm").style("color: var(--sq-text2)")
+        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+            inp = ui.input(placeholder=t("res.home_placeholder")).props("outlined dense") \
+                .classes("grow min-w-0").mark("home_research_input")
+            ui.button(t("res.home_go"), icon="auto_awesome", on_click=lambda: go()) \
+                .props("unelevated no-caps color=primary").classes("shrink-0").mark("home_research_go")
+        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+            ui.label(t("ai.examples")).classes("sq-muted text-xs")
+            ui.button(t("res.ex_1_label"), on_click=lambda: go(t("res.ex_1_prompt")), color=None) \
+                .props("flat dense no-caps").classes("sq-ex-chip").mark("home_research_ex1")
+            ui.button(t("res.ex_2_label"), on_click=lambda: go(t("res.ex_2_prompt")), color=None) \
+                .props("flat dense no-caps").classes("sq-ex-chip").mark("home_research_ex2")
+            ui.button(t("res.ex_3_label"), on_click=lambda: go(t("res.ex_3_prompt")), color=None) \
+                .props("flat dense no-caps").classes("sq-ex-chip").mark("home_research_ex3")
 
 
 # ---------------- 最近的报告 ----------------

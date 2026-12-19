@@ -488,6 +488,52 @@ def metric_tiles(m: dict, *, details: bool = False):
                 _fig_cell(k, m, helps)
 
 
+def dd_duration_tile(m: dict):
+    """最大回撤持续时间指标卡"""
+    days = m.get("max_dd_duration")
+    val = t("m.days_fmt", n=int(days)) if days is not None and days == days else "—"
+    delta = t("m.dd_unrecovered") if m.get("max_dd_unrecovered") else None
+    return metric_tile(t("m.max_dd_duration"), val, delta=delta, help_text=t("help.max_dd_duration"),
+                       delta_good=False if delta else None)
+
+
+def period_breakdown_section(equity: pd.DataFrame, *, risk_free: float = 0.02, benchmark_label: str | None = None):
+    """分年度绩效表 + 滚动 12 个月收益折叠区（择时与选股回测共用）"""
+    from simplequant.engine.results import rolling_12m_returns, yearly_stats
+    from gui.widgets import df_table, plot
+    from ui.charts import rolling_12m_chart
+
+    with ui.expansion(t("bt.period_breakdown"), icon="calendar_month").props("header-class=px-0") \
+            .classes("w-full sq-rule-bottom mt-4").mark("report_period_breakdown"):
+        yr = yearly_stats(equity, risk_free=risk_free)
+        ui.label(t("bt.yearly_title")).classes("sq-serif text-base font-semibold")
+        if not yr.empty:
+            tbl = pd.DataFrame({
+                t("col.year"): yr["year"].astype(int),
+                t("col.yearly_ret"): yr["return"].map(shared.pct),
+                t("col.yearly_bench"): yr["benchmark_return"].map(shared.pct),
+                t("col.yearly_excess"): yr["excess_return"].map(shared.pct),
+                t("col.yearly_sharpe"): yr["sharpe"].map(lambda v: shared.num(v, 2)),
+                t("col.yearly_dd"): yr["max_drawdown"].map(shared.pct),
+                t("col.trading_days"): yr["trading_days"].astype(int),
+            })
+            df_table(tbl).mark("yearly_stats_table")
+        ui.label(t("bt.yearly_note")).classes("sq-muted text-xs pt-1")
+
+        ui.separator().classes("my-4")
+        ui.label(t("bt.rolling_12m_title")).classes("sq-serif text-base font-semibold")
+        roll = rolling_12m_returns(equity)
+        if roll["series"].empty:
+            ui.label(t("bt.rolling_12m_short")).classes("sq-muted text-sm")
+        else:
+            with ui.grid().classes("w-full gap-3 grid-cols-2 md:grid-cols-4 pt-2 pb-3"):
+                metric_tile(t("bt.rolling_12m_pos"), shared.pct(roll["positive_ratio"]))
+                metric_tile(t("bt.rolling_12m_med"), shared.pct(roll["median"]))
+                metric_tile(t("bt.rolling_12m_max"), shared.pct(roll["max"]))
+                metric_tile(t("bt.rolling_12m_min"), shared.pct(roll["min"]))
+            plot(rolling_12m_chart(roll, lang(), benchmark_label))
+
+
 CRED_STYLE = {"warn": ("warning", "warning"), "note": ("info", "info"), "ok": ("check_circle", "info")}
 
 

@@ -4104,3 +4104,160 @@ def test_navigate_without_slot_context_is_noop():
     from gui.layout import navigate
     navigate("/data", refresh_same=True)
 
+
+async def test_research_page_and_home_entry(user: User, lib_dir, monkeypatch):
+    """首页 AI 全链路研究卡片与 /research 页面可正常渲染并完成自定义因子确认→回测→评审全流程"""
+    from simplequant import llm
+    from simplequant.llm.config import LLMConfig
+    from simplequant.llm.workflow import DataReadiness, ResearchRunResult, default_broker
+
+    monkeypatch.setattr(llm, "fetch_research_topics", lambda *a, **kw: [])
+
+    await user.open("/")
+    await user.should_see(marker="home_research_card")
+    await user.should_see(marker="home_research_go")
+
+    await user.open("/research")
+    await user.should_see(marker="research_input_card")
+    await user.should_see(marker="res_step_1")
+    await user.should_see(marker="res_step_4")
+
+    sel_spec = {"kind": "selection", "universe": "hs300", "factors": [{"key": "u_12345678", "weight": 1.0, "direction": -1}],
+                "top_n": 10, "rebalance": "monthly"}
+    run_res = ResearchRunResult(
+        kind="selection", name="20日乖离率选股", spec=sel_spec, spec_text="沪深300 月度前10",
+        metrics={"total_return": 0.18, "cagr": 0.09, "benchmark_return": 0.04, "max_drawdown": -0.10,
+                 "sharpe": 1.4, "trades": 20},
+        checks=[], result=None, universe="hs300", start="2023-01-01", end="2025-12-31",
+        broker=default_broker("selection"), warmup_start="2022-01-01",
+    )
+
+    monkeypatch.setattr(llm, "load_config", lambda: LLMConfig.from_preset("hosted", api_key="sq-test"))
+    monkeypatch.setattr(llm, "collect_inventory", lambda *a, **kw: {"datasets": [], "universes": [], "custom_factors": []})
+    monkeypatch.setattr(
+        llm,
+        "plan_research",
+        lambda *a, **kw: llm.ResearchPlan(
+            kind="selection",
+            summary="自定义因子测试",
+            universe="hs300",
+            need_new_factor=True,
+            factor_request="20日乖离率",
+            strategy_prompt="沪深300选前10只",
+        ),
+    )
+    monkeypatch.setattr(
+        llm,
+        "build_factor",
+        lambda *a, **kw: llm.NLResult(
+            spec={"kind": "factor", "code": 'def factor(p):\n    return p["close"] / p["close"].rolling(20, min_periods=15).mean() - 1\n', "direction": -1, "desc": "乖离率"},
+            name="20日乖离率",
+            understood="衡量20日均线偏离",
+        ),
+    )
+    monkeypatch.setattr(llm, "confirm_and_save_factor", lambda *a, **kw: "u_12345678")
+    monkeypatch.setattr(llm, "compile_strategy", lambda *a, **kw: llm.NLResult(spec=sel_spec, name="20日乖离率选股", understood="月度选前10只"))
+    monkeypatch.setattr(llm, "check_data_readiness", lambda *a, **kw: DataReadiness(ready=True, status="ready", universe="hs300", start="2023-01-01", end="2025-12-31"))
+    monkeypatch.setattr(llm, "run_research_backtest", lambda *a, **kw: run_res)
+    monkeypatch.setattr(llm, "review_research", lambda *a, **kw: "- 评审完成。")
+
+    user.find(marker="res_ex_3").click()
+    user.find(marker="res_start_btn").click()
+    await user.should_see(marker="res_factor_confirm")
+    await user.should_see(marker="res_factor_code")
+
+    user.find(marker="res_factor_confirm").click()
+    await user.should_see(marker="res_review_md")
+    await user.should_see(marker="res_save_strategy")
+    await user.should_see(marker="res_deep_btn")
+    await user.should_see("评审完成")
+
+
+async def test_research_persists_across_navigation(user: User, lib_dir):
+    """研究页结果写入 state 后，切去其他页面再返回，结果与保存/导出按钮仍完整保留"""
+    from gui import state
+    from simplequant import llm
+    from simplequant.llm.nl import NLResult
+    from simplequant.llm.workflow import ResearchPlan, ResearchRunResult, default_broker
+
+    plan = ResearchPlan(kind="timing", summary="双均线测试", symbols=["510300"])
+    nl_res = NLResult(spec={"kind": "template", "template": "sma_cross", "params": {"fast": 5, "slow": 20}},
+                      name="双均线", understood="均线交叉")
+    run_res = ResearchRunResult(
+        kind="timing", name="双均线", spec=nl_res.spec, spec_text="5日均线上穿20日均线",
+        metrics={"total_return": 0.15, "cagr": 0.08, "benchmark_return": 0.05, "max_drawdown": -0.06,
+                 "sharpe": 1.2, "trades": 12},
+        checks=[], result=None, start="2023-01-01", end="2025-12-31", broker=default_broker("timing"),
+    )
+    state.STATE["research_session"] = {
+        "running": False, "stop": False, "prompt": "测试双均线", "inventory": None,
+        "plan": plan, "factor_res": None, "saved_factor": None, "nl_res": nl_res,
+        "readiness": None, "run_res": run_res, "review": "- 评审结论示例。",
+    }
+
+    await user.open("/research")
+    await user.should_see(marker="res_save_strategy")
+    await user.should_see(marker="res_export_md")
+    await user.should_see("评审结论示例")
+
+    await user.open("/")
+    await user.open("/research")
+    await user.should_see(marker="res_save_strategy")
+    await user.should_see(marker="res_export_md")
+    await user.should_see("评审结论示例")
+
+
+async def test_research_deep_iteration_ui(user: User, lib_dir, monkeypatch):
+    """步骤 4 展示托管专属深度迭代入口，自有 Key 提示托管专属，有 DeepIterateResult 时展示对比表与采纳按钮"""
+    from gui import state
+    from simplequant import llm
+    from simplequant.llm.config import LLMConfig
+    from simplequant.llm.nl import NLResult
+    from simplequant.llm.workflow import (
+        DataReadiness,
+        DeepIterateResult,
+        ResearchPlan,
+        ResearchRunResult,
+        default_broker,
+    )
+
+    monkeypatch.setattr(llm, "fetch_research_topics", lambda *a, **kw: [])
+    monkeypatch.setattr(llm, "load_config", lambda: LLMConfig.from_preset("deepseek", api_key="sk-own"))
+
+    plan = ResearchPlan(kind="timing", summary="双均线测试", symbols=["510300"])
+    nl_res = NLResult(spec={"kind": "template", "template": "sma_cross", "params": {"fast": 5, "slow": 20}},
+                      name="双均线", understood="均线交叉")
+    v1_run = ResearchRunResult(
+        kind="timing", name="双均线", spec=nl_res.spec, spec_text="5日均线上穿20日均线",
+        metrics={"total_return": 0.12, "cagr": 0.06, "benchmark_return": 0.05, "max_drawdown": -0.15,
+                 "sharpe": 0.9, "trades": 12},
+        checks=[], result=None, start="2023-01-01", end="2025-12-31", broker=default_broker("timing"),
+    )
+    v2_run = ResearchRunResult(
+        kind="timing", name="双均线V2", spec=nl_res.spec, spec_text="5日均线上穿20日均线 + 8%止损",
+        metrics={"total_return": 0.16, "cagr": 0.08, "benchmark_return": 0.05, "max_drawdown": -0.09,
+                 "sharpe": 1.3, "trades": 14},
+        checks=[], result=None, start="2023-01-01", end="2025-12-31", broker=default_broker("timing"),
+    )
+    state.STATE["research_session"] = {
+        "running": False, "stop": False, "prompt": "测试", "inventory": None,
+        "plan": plan, "factor_res": None, "saved_factor": None, "nl_res": nl_res,
+        "readiness": DataReadiness(ready=True, status="ready"), "run_res": v1_run,
+        "review": "- 初始评审。", "deep": None, "deep_pref": "",
+    }
+
+    await user.open("/research")
+    await user.should_see(marker="res_deep_btn")
+    user.find(marker="res_deep_btn").click()
+    await user.should_see(marker="res_deep_hosted_only")
+
+    state.STATE["research_session"]["deep"] = DeepIterateResult(
+        diagnosis="回撤偏大", expected_effect="增加止损降回撤", caution="注意震荡磨损",
+        v2_nl_res=nl_res, v2_run_res=v2_run, verdict="adopt_v2",
+        headline="V2 风险收益比改善", compare_md="- 回撤从 15% 降至 9%。",
+    )
+    await user.open("/research")
+    await user.should_see(marker="res_deep_table")
+    await user.should_see(marker="res_adopt_v2")
+    await user.should_see("V2 风险收益比改善")
+

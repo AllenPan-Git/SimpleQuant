@@ -19,13 +19,14 @@ from simplequant.data import library  # noqa: E402
 from gui import theme, layout  # noqa: E402
 from gui.layout import PAGES  # noqa: E402
 from gui import routes  # noqa: E402
-from gui.pages import home, data, selection, paper, settings, allocation, tools, timing, factors  # noqa: E402
+from gui.pages import home, data, selection, paper, settings, allocation, tools, timing, factors, research  # noqa: E402
 
 ICON = Path(__file__).with_name("static") / "icon.png"
 
 # 路由 → 页面函数
 ROUTES = {
     "/": home.page,
+    "/research": research.page,
     "/data": data.page,
     "/timing": timing.page,
     "/selection": selection.page,

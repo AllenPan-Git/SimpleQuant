@@ -168,6 +168,16 @@ def test_checks():
     assert all(isinstance(v, (str, float, int)) for c in out.values() for v in c["args"].values())
 
 
+def test_checks_zero_variance_portfolio():
+    """全零波动（如全现金或恒定收益）导致 risk_contrib 全为 NaN 时，checks 不应抛 ValueError"""
+    idx = pd.bdate_range("2020-01-01", periods=100)
+    R = pd.DataFrame({"cash_a": np.zeros(len(idx)), "cash_b": np.zeros(len(idx))}, index=idx)
+    res = A.backtest(R, {"cash_a": 0.5, "cash_b": 0.5}, "quarterly")
+    assert res.contrib["risk_contrib"].isna().all()
+    out = A.checks(1, 0.10, res)
+    assert any(c["key"] == "alloc.hindsight" for c in out)
+
+
 def test_config_roundtrip(tmp_path):
     cfg = A.load_config(tmp_path)
     assert cfg["level"] == A.DEFAULT_LEVEL and cfg["max_dd"] == A.DEFAULT_MAX_DD[A.DEFAULT_LEVEL]

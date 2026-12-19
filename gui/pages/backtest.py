@@ -26,7 +26,8 @@ from simplequant import plan as plan_mod
 from gui.common import t, p, lang
 from gui.missing_data import rates_bar
 from gui.components import (data_selector, broker_settings, prepare_prices,
-                            metric_tiles, metric_tile, missing_factor_warnings, rates_missing, dividend_notices,
+                            metric_tiles, metric_tile, dd_duration_tile, period_breakdown_section,
+                            missing_factor_warnings, rates_missing, dividend_notices,
                             unadjusted_warning, fallback_warning, percentile_warnings, warm_start, credibility_box)
 from gui.widgets import df_table, fmt_table, plot, notice, download_btn
 from ui.charts import equity_chart, strategy_chart, batch_scatter
@@ -601,16 +602,19 @@ def _results(BT: dict, exp_menu, to_verify, on_iterate=None, on_change_asset=Non
             with ui.expansion(t("bt.report_metrics"), icon="bar_chart").props("header-class=px-0") \
                     .classes("w-full sq-rule-bottom mt-4").mark("report_metrics"):
                 metric_tiles(res.metrics, details=True)
-                if "dividend_cash" in res.metrics or "cash_interest" in res.metrics:
-                    with ui.row().classes("w-full gap-3 pt-4"):
-                        if "dividend_cash" in res.metrics:
-                            metric_tile(t("m.dividend_cash"), f"{res.metrics['dividend_cash']:,.0f}",
-                                        help_text=t("bt.dividend_help"))
-                            metric_tile(t("m.dividend_tax"), f"{res.metrics['dividend_tax']:,.0f}",
-                                        help_text=t("sp.dividend_tax_help"))
-                        if "cash_interest" in res.metrics:
-                            metric_tile(t("m.cash_interest"), f"{res.metrics['cash_interest']:,.0f}",
-                                        help_text=t("bt.cash_yield_help"))
+                with ui.row().classes("w-full gap-3 pt-4 flex-wrap"):
+                    dd_duration_tile(res.metrics)
+                    if "dividend_cash" in res.metrics:
+                        metric_tile(t("m.dividend_cash"), f"{res.metrics['dividend_cash']:,.0f}",
+                                    help_text=t("bt.dividend_help"))
+                        metric_tile(t("m.dividend_tax"), f"{res.metrics['dividend_tax']:,.0f}",
+                                    help_text=t("sp.dividend_tax_help"))
+                    if "cash_interest" in res.metrics:
+                        metric_tile(t("m.cash_interest"), f"{res.metrics['cash_interest']:,.0f}",
+                                    help_text=t("bt.cash_yield_help"))
+
+            period_breakdown_section(res.equity, risk_free=getattr(BT.get("broker"), "risk_free", 0.02),
+                                     benchmark_label=t("bt.bench_dca") if dca else None)
 
             with ui.column().classes("w-full gap-1 pt-8"):
                 chart_box = ui.column().classes("w-full")
@@ -777,12 +781,15 @@ def _native(BT: dict):
             BT["native_png"] = await run.io_bound(render_native, res.warm_prices or res.prices, cls, params,
                                                   BT.get("broker"), start=a, end=b, lang=lang(),
                                                   trade_start=res.trade_start)
-        except ValueError as e:
+        except Exception as e:
             BT.pop("native_png", None)
-            ui.notify(str(e), type="negative", multi_line=True)
+            if not btn.is_deleted:
+                ui.notify(str(e), type="negative", multi_line=True)
         finally:
-            btn.enable()
-        show()
+            if not btn.is_deleted:
+                btn.enable()
+        if not btn.is_deleted:
+            show()
 
     btn = ui.button(t("nat.draw"), icon="draw", on_click=draw).props("outline no-caps").classes("self-start") \
         .mark("native")

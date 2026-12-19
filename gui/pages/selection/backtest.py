@@ -29,7 +29,8 @@ from simplequant.system import open_folder
 from gui import state, history, support, run_log, cloud_ui, routes
 from gui.common import t, p, lang
 from gui.missing_data import stock_bar
-from gui.components import broker_settings, metric_tiles, metric_tile, credibility_box, bench_label
+from gui.components import (broker_settings, metric_tiles, metric_tile, dd_duration_tile,
+                            period_breakdown_section, credibility_box, bench_label)
 from gui.pages.stock_overview import picks_dialog
 from gui.plan_io import import_button, export_selection_bytes, plan_filename, plan_check_notice, restore_broker
 from simplequant import plan as plan_mod
@@ -1150,6 +1151,7 @@ def _selection_results(SP, ctx, top=None):
             .classes("w-full sq-rule-bottom").mark("report_metrics"):
         metric_tiles(res.metrics, details=True)
         with ui.grid().classes("w-full gap-3 grid-cols-2 md:grid-cols-5 pt-4"):
+            dd_duration_tile(res.metrics)
             metric_tile(t("m.turnover_annual"), f"{res.metrics['turnover_annual']:.1f}×", help_text=t("sp.turnover_help"))
             metric_tile(t("sp.n_rebalances"), str(len(res.schedule.picks)))
             if "dividend_cash" in res.metrics:
@@ -1157,6 +1159,9 @@ def _selection_results(SP, ctx, top=None):
                 metric_tile(t("m.dividend_tax"), f"{res.metrics['dividend_tax']:,.0f}", help_text=t("sp.dividend_tax_help"))
             if "cash_interest" in res.metrics:
                 metric_tile(t("m.cash_interest"), f"{res.metrics['cash_interest']:,.0f}", help_text=t("bt.cash_yield_help"))
+
+    period_breakdown_section(res.equity, risk_free=getattr(SP.get("result_broker"), "risk_free", 0.02),
+                             benchmark_label=t("sp.bench_dca", name=bench) if dca else bench)
 
     with ui.expansion(t("sp.report_details"), icon="receipt_long").props("header-class=px-0") \
             .classes("w-full sq-rule-bottom").mark("report_details"):

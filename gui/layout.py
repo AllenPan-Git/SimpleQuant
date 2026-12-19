@@ -12,6 +12,7 @@ from gui.common import t, lang, set_lang, dark, set_dark
 # (路由, 文字键, 图标)：全部页面（注册路由、页面标题用）
 PAGES = [
     ("/", "nav.home", "home"),
+    ("/research", "nav.research", "auto_awesome"),
     ("/data", "nav.data", "storage"),
     ("/timing", "nav.timing", "show_chart"),
     ("/selection", "nav.selection", "filter_list"),
@@ -28,6 +29,7 @@ _THEMES = [(None, "brightness_auto"), (False, "light_mode"), (True, "dark_mode")
 # 分组变化处画一条细线；"bottom" 组贴在侧栏底部
 NAV = [
     ("/", "side.today", "today", "today", ()),
+    ("/research", "side.research", "auto_awesome", "work", ()),
     ("/timing", "side.timing", "show_chart", "work", ()),
     ("/selection", "side.selection", "filter_list", "work", ()),
     ("/allocation", "side.allocation", "pie_chart", "work", ()),

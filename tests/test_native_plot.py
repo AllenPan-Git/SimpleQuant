@@ -54,3 +54,23 @@ def test_plotting_run_trades_match_backtest():
     plotted = pd.DataFrame(strat.order_records)
     ours = run_backtest(prices, *strategies.resolve(RULE), broker).orders
     pd.testing.assert_frame_equal(plotted.reset_index(drop=True), ours.reset_index(drop=True))
+
+
+def test_render_fallback_when_tight_bbox_raises_typeerror(monkeypatch):
+    """matplotlib savefig(bbox_inches='tight') 抛 TypeError 时应自动回退并正常出图"""
+    from matplotlib.figure import Figure
+
+    orig_savefig = Figure.savefig
+    calls = []
+
+    def flaky_savefig(self, *args, **kwargs):
+        calls.append("bbox_inches" in kwargs)
+        if "bbox_inches" in kwargs:
+            raise TypeError("simulated tight bbox error")
+        return orig_savefig(self, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", flaky_savefig)
+    prices = {"A": make_prices(n=200)}
+    png = render(prices, *strategies.resolve(RULE), BrokerConfig(), lang="zh")
+    assert calls == [True, False]
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 10_000

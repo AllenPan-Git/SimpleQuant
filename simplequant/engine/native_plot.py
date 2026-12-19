@@ -102,6 +102,12 @@ def render(prices: dict[str, pd.DataFrame], strategy_cls, params: dict | None = 
     for label in bottom.get_xticklabels():
         label.set_visible(True)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
-    plt.close("all")                    # 释放内存，网页里会反复生成
+    try:
+        try:
+            fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+        except TypeError:
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=dpi)
+    finally:
+        plt.close("all")                    # 释放内存，网页里会反复生成
     return buf.getvalue()

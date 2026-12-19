@@ -110,6 +110,126 @@ def xirr(dates, amounts) -> float:
     return (lo + hi) / 2
 
 
+def _max_dd_duration(daily: pd.Series) -> tuple[int, bool]:
+    """最长水下天数（自然日）：从前高到重新创出新高（或截至期末）的最长持续天数"""
+    if len(daily) <= 1:
+        return 0, False
+    peak = float(daily.iloc[0])
+    peak_date = daily.index[0]
+    underwater = False
+    max_days, max_unrec = 0, False
+    for dt, val in zip(daily.index[1:], daily.to_numpy(dtype=float)[1:]):
+        if val < peak:
+            underwater = True
+        else:
+            if underwater:
+                days = int((dt - peak_date).days)
+                if days > max_days:
+                    max_days, max_unrec = days, False
+                underwater = False
+            peak = val
+            peak_date = dt
+    if underwater:
+        days = int((daily.index[-1] - peak_date).days)
+        if days > max_days:
+            max_days, max_unrec = days, True
+    return max_days, max_unrec
+
+
+def _bench_nav_of(equity: pd.DataFrame) -> pd.Series | None:
+    """基准的单位净值序列（定投时扣除追加资金，与 nav_of 同口径）"""
+    if "benchmark" not in equity:
+        return None
+    if "invested" not in equity:
+        return equity["benchmark"]
+    f = equity["invested"].diff().fillna(0.0)
+    return unit_value(equity["benchmark"], f[f != 0]) * equity["benchmark"].iloc[0]
+
+
+def yearly_stats(equity: pd.DataFrame, risk_free: float = 0.02) -> pd.DataFrame:
+    """分自然年绩效：年度收益率、基准收益、超额收益、年度夏普比率、年度最大回撤、交易日数"""
+    cols = ["year", "return", "benchmark_return", "excess_return", "sharpe", "max_drawdown", "trading_days"]
+    nav = nav_of(equity).resample("D").last().dropna()
+    if nav.empty:
+        return pd.DataFrame(columns=cols)
+    bench = _bench_nav_of(equity)
+    bench_daily = bench.resample("D").last().dropna() if bench is not None else None
+
+    rows = []
+    prev_nav, prev_bench = None, None
+    for year, sub in nav.groupby(nav.index.year):
+        base = float(prev_nav) if prev_nav is not None else float(sub.iloc[0])
+        ret = float(sub.iloc[-1] / base - 1) if base > 0 else np.nan
+        if bench_daily is not None:
+            bsub = bench_daily[bench_daily.index.year == year]
+            if len(bsub):
+                bbase = float(prev_bench) if prev_bench is not None else float(bsub.iloc[0])
+                bret = float(bsub.iloc[-1] / bbase - 1) if bbase > 0 else np.nan
+                prev_bench = float(bsub.iloc[-1])
+            else:
+                bret = np.nan
+        else:
+            bret = np.nan
+        excess = ret - bret if (ret == ret and bret == bret) else np.nan
+
+        rets_src = pd.concat([pd.Series([prev_nav], index=[sub.index[0] - pd.Timedelta(days=1)]), sub]) \
+            if prev_nav is not None else sub
+        rets = rets_src.pct_change().dropna()
+        std = float(rets.std()) if len(rets) > 1 else 0.0
+        if len(rets) >= 20 and std > 0:
+            excess_d = rets - risk_free / TRADING_DAYS
+            sharpe = float(excess_d.mean() / std * np.sqrt(TRADING_DAYS))
+        else:
+            sharpe = np.nan
+
+        dd = float((sub / sub.cummax() - 1).min())
+        rows.append({
+            "year": int(year),
+            "return": ret,
+            "benchmark_return": bret,
+            "excess_return": excess,
+            "sharpe": sharpe,
+            "max_drawdown": dd,
+            "trading_days": int(len(sub)),
+        })
+        prev_nav = float(sub.iloc[-1])
+    return pd.DataFrame(rows, columns=cols)
+
+
+def rolling_12m_returns(equity: pd.DataFrame) -> dict:
+    """滚动 12 个月收益率曲线与汇总统计（区间不满 12 个月时返回空序列）"""
+    daily = nav_of(equity).resample("D").last().dropna()
+    empty = {"series": pd.Series(dtype=float), "benchmark": pd.Series(dtype=float),
+             "positive_ratio": np.nan, "min": np.nan, "max": np.nan, "median": np.nan}
+    if len(daily) < 2:
+        return empty
+    idx = daily.index
+    prev = idx - pd.DateOffset(months=12)
+    pos = idx.searchsorted(prev, side="right") - 1
+    mask = pos >= 0
+    if not mask.any():
+        return empty
+    vals = daily.to_numpy(dtype=float)
+    s = pd.Series(vals[mask] / vals[pos[mask]] - 1, index=idx[mask], name="rolling_12m")
+
+    bench = _bench_nav_of(equity)
+    bs = pd.Series(dtype=float)
+    if bench is not None:
+        bd = bench.resample("D").last().dropna().reindex(idx, method="ffill").dropna()
+        if len(bd) == len(idx):
+            bvals = bd.to_numpy(dtype=float)
+            bs = pd.Series(bvals[mask] / bvals[pos[mask]] - 1, index=idx[mask], name="benchmark_rolling_12m")
+
+    return {
+        "series": s,
+        "benchmark": bs,
+        "positive_ratio": float((s > 0).mean()),
+        "min": float(s.min()),
+        "max": float(s.max()),
+        "median": float(s.median()),
+    }
+
+
 def compute_metrics(equity: pd.Series, benchmark: pd.Series, trades: pd.DataFrame,
                     initial_cash: float, risk_free: float = 0.02, flows: pd.Series | None = None) -> dict:
     """
@@ -134,6 +254,7 @@ def compute_metrics(equity: pd.Series, benchmark: pd.Series, trades: pd.DataFram
 
     drawdown = equity / equity.cummax() - 1
     max_dd = float(drawdown.min())
+    max_dd_days, max_dd_unrec = _max_dd_duration(daily)
 
     n = len(trades)
     pnl = trades["pnl_net"] if n else pd.Series(dtype=float)
@@ -150,6 +271,8 @@ def compute_metrics(equity: pd.Series, benchmark: pd.Series, trades: pd.DataFram
         "volatility": float(vol),
         "sharpe": float(sharpe),
         "max_drawdown": max_dd,
+        "max_dd_duration": max_dd_days,
+        "max_dd_unrecovered": max_dd_unrec,
         "calmar": cagr / abs(max_dd) if max_dd < 0 else np.nan,
         "trades": n,
         "win_rate": wins / n if n else np.nan,

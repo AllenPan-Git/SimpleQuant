@@ -367,8 +367,9 @@ def test_merge_library_joins_existing_pieces(tmp_path, monkeypatch):
 
 def test_update_library_appends_to_latest(tmp_path, monkeypatch):
     """更新到最新：从最后一天补到今天，旧 id 指向新数据；已到最新的不联网；最后一天对不上的不改；本地数据跳过"""
-    from simplequant.data import SOURCES, update_library, update_dataset, can_update
+    from simplequant.data import SOURCES, update_library, update_dataset, can_update, valuation
     from simplequant.paper import calendar as cal_mod
+    monkeypatch.setattr(valuation, "try_attach", lambda df, *a, **kw: df)
     monkeypatch.setattr(library, "LIB_DIR", tmp_path)
     for f in (library.save, library.exists, library.list_datasets, library.load, library.delete):
         monkeypatch.setattr(f, "__defaults__", (tmp_path,))

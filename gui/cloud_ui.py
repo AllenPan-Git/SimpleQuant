@@ -22,6 +22,14 @@ def _cfg() -> LLMConfig:
     return llm.load_config() or LLMConfig()
 
 
+def _safe_notify(*args, **kwargs):
+    """弹窗或页面已销毁时忽略 NiceGUI 的 client 丢失异常"""
+    try:
+        ui.notify(*args, **kwargs)
+    except RuntimeError:
+        pass
+
+
 def cached_quota(cfg: LLMConfig | None = None) -> dict | None:
     c = cfg or _cfg()
     if c.preset != "hosted":
@@ -129,7 +137,9 @@ def open_cloud_dialog(on_saved=None):
             finally:
                 if not save_btn.is_deleted:
                     save_btn.enable()
-            ui.notify(t("cloud.saved"), type="positive")
+            if dlg.is_deleted or save_btn.is_deleted:
+                return
+            _safe_notify(t("cloud.saved"), type="positive")
             if on_saved:
                 on_saved()
 
@@ -216,7 +226,9 @@ def is_quota_error(err: Exception) -> bool:
 def handle_ai_error(err: Exception, box=None, on_retry=None):
     """统一的 AI 调用报错处理：若为额度不足且提供 box，就地展示「填写额度码 / 获取方式 / 自有 Key」引导条"""
     msg = str(err)
-    if is_quota_error(err) and box is not None and not box.is_deleted:
+    if box is not None and box.is_deleted:
+        return
+    if is_quota_error(err) and box is not None:
         box.clear()
         with box, ui.column().classes("w-full gap-2 sq-note py-3").mark("ai_quota_banner"):
             with ui.row().classes("items-center gap-2 no-wrap"):
@@ -232,7 +244,7 @@ def handle_ai_error(err: Exception, box=None, on_retry=None):
                 ui.button(t("cloud.use_own_key"), on_click=lambda: ui.navigate.to("/settings"), color=None) \
                     .props("flat dense no-caps").classes("text-xs sq-muted")
         return
-    ui.notify(msg, type="negative", multi_line=True)
+    _safe_notify(msg, type="negative", multi_line=True)
 
 
 def iterate_dialog(explanation: str, run_fn, on_apply):

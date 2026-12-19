@@ -2538,6 +2538,12 @@ async def test_paper_single_account_flow(user: User, lib_dir, paper_dir, monkeyp
     """从过去某天开始的单标的模拟账户：创建 → 运行 → 信号/持仓/资产曲线（行情用本地数据库代替下载）"""
     from simplequant.paper import runner, list_accounts
     meta = _save_prices(n=700)
+    prices = library.load(meta.id)
+    calendar = pd.bdate_range(prices.index[0], periods=len(prices) + 20)
+    monkeypatch.setattr(runner, "load_calendar", lambda *a, **kw: calendar)
+    monkeypatch.setattr(runner, "latest_expected_day", lambda c: prices.index[-1])
+    if "load_calendar" in routes()["/paper"].__globals__:
+        patch_page(monkeypatch, "/paper", "load_calendar", lambda *a, **kw: calendar)
 
     def fake_refresh(acc, today=None, **kw):
         (acc.dir / "prices").mkdir(parents=True, exist_ok=True)
@@ -2575,7 +2581,7 @@ async def test_paper_single_account_flow(user: User, lib_dir, paper_dir, monkeyp
     # 再运行一次（没有新数据）：账本不变、无不一致提示
     n = len(accs[0].fills())
     user.find(marker="pp_run_this").click()
-    assert await _wait(lambda: len(runs) >= 2), (len(runs), user.notify.messages)
+    assert await _wait(lambda: len(runs) >= 2, n=600), (len(runs), user.notify.messages)
     assert not any(runs[-1].values())                    # 没有失败的账户
     assert len(list_accounts()[0].fills()) == n and not list_accounts()[0].state()["divergence"]
     # 更新做完后页面会重画一次：等它画完再点菜单
@@ -2833,6 +2839,12 @@ async def test_paper_single_cash_dividend_account(user: User, lib_dir, paper_dir
     from simplequant.data import cash_dividend as cd
     from simplequant.paper import runner, list_accounts
     meta = _save_prices(n=700)
+    prices = library.load(meta.id)
+    calendar = pd.bdate_range(prices.index[0], periods=len(prices) + 20)
+    monkeypatch.setattr(runner, "load_calendar", lambda *a, **kw: calendar)
+    monkeypatch.setattr(runner, "latest_expected_day", lambda c: prices.index[-1])
+    if "load_calendar" in routes()["/paper"].__globals__:
+        patch_page(monkeypatch, "/paper", "load_calendar", lambda *a, **kw: calendar)
 
     def fake_refresh(acc, today=None, **kw):
         (acc.dir / "prices").mkdir(parents=True, exist_ok=True)

@@ -5,6 +5,16 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 4.0.1（2026-12-27）
+
+### 更新内容
+- 改进：定比再平衡策略支持仅选择 1 个标的，实现单标的与现金之间的定比再平衡（可配合资金设置中的闲置现金年化收益模拟货基利息）；同步适配独立 Python 脚本、聚宽/掘金/QMT 导出及调仓日相位检验
+- 修复：修复本地行情「更新到最新」在任务被取消或关闭窗口时因异步返回值非列表导致的 `TypeError` 报错
+
+### Changes
+- Improved: fixed-weight rebalancing now supports selecting a single asset to rebalance between that asset and cash (configurable with idle cash yield in capital settings); updated standalone Python script, platform exports, and rebalance-phase checks accordingly
+- Fixed: guarded against `None` returns when "Update to latest" is cancelled or the window closes, preventing a `TypeError`
+
 ## 4.0.0（2026-12-19）
 
 ### 更新内容

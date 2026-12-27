@@ -520,8 +520,11 @@ def _run_template(spec, hist, o, state):
             o.target(best, pct, "strongest %s %.2f%% / 动量最强" % (best, scores[best] * 100))
     elif key == "fixed_weight":
         total, first = p.get("position_pct", 95) / 100.0, p.get("weight", 60) / 100.0
-        rest = (1 - first) / (len(names) - 1)
-        targets = dict((n, total * (first if i == 0 else rest)) for i, n in enumerate(names))
+        if len(names) == 1:
+            targets = {names[0]: min(first, total)}
+        else:
+            rest = (1 - first) / (len(names) - 1)
+            targets = dict((n, total * (first if i == 0 else rest)) for i, n in enumerate(names))
 
         def weight(n):
             return o.shares(n) * o.close(n) / o.value
@@ -540,7 +543,8 @@ def _run_template(spec, hist, o, state):
         for n in names:
             if drift[n] > 0 and o.target(n, targets[n], "overweight, trim to %.1f%% / 超配，减至目标比例"
                                                         % (targets[n] * 100)):
-                state["top_up"] = True
+                if len(names) > 1:
+                    state["top_up"] = True
         for n in names:
             if drift[n] < 0:
                 o.target(n, targets[n], "underweight, add to %.1f%% / 低配，增至目标比例" % (targets[n] * 100))

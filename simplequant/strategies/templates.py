@@ -132,10 +132,11 @@ class MomentumRotation(BaseStrategy):
 
 class FixedWeight(BaseStrategy):
     """
-    定比再平衡（如股债 60/40）
-    第一个标的占 weight%，其余标的平分剩下的比例，合计投入 position_pct 的资金。
+    定比再平衡（如股债 60/40，或单标的与现金 60/40）
+    多标的时：第一个标的占 weight%，其余标的平分剩下的比例，合计投入 position_pct 的资金；
+    单标的时：该标的占 min(weight, position_pct)%，其余保留现金（可配合闲置现金年化收益模拟货基）。
     每隔 rebalance_bars 根 K 线检查一次，任一标的实际比例偏离目标超过 band 个百分点时全部调回目标：
-    先卖出超配的、用现有资金买入低配的，下一根 K 线卖出的资金到账后再补足。
+    先卖出超配的、用现有资金买入低配的，多标的时下一根 K 线卖出的资金到账后再补足。
     phase：同动量轮动
     """
     params = (("weight", 60), ("rebalance_bars", 20), ("band", 5), ("position_pct", 95), ("phase", 0))
@@ -148,6 +149,8 @@ class FixedWeight(BaseStrategy):
     def targets(self) -> dict:
         total = self.p.position_pct / 100
         first = self.p.weight / 100
+        if len(self.datas) == 1:
+            return {self.datas[0]: min(first, total)}
         rest = (1 - first) / (len(self.datas) - 1)
         return {d: total * (first if i == 0 else rest) for i, d in enumerate(self.datas)}
 
@@ -170,7 +173,8 @@ class FixedWeight(BaseStrategy):
             return
         for d, x in drift.items():
             if x > 0 and self.order_target_pct(d, targets[d], ("reason.fw_sell", {"w": targets[d] * 100})) is not None:
-                self.top_up = True
+                if len(self.datas) > 1:
+                    self.top_up = True
         for d, x in drift.items():
             if x < 0:
                 self.order_target_pct(d, targets[d], ("reason.fw_buy", {"w": targets[d] * 100}))
@@ -311,19 +315,22 @@ register(Template(
     ], min_assets=2))
 register(Template(
     "fixed_weight", L("定比再平衡", "Fixed-weight rebalancing"),
-    L("按固定比例持有多个标的（如股票 ETF 与债券 ETF 60/40），定期检查，偏离超过阈值时调回目标比例。"
-      "第一个标的占设定比例，其余标的平分剩余部分。至少需要 2 个标的。",
-      "Holds several assets at fixed weights (e.g. 60/40 equity and bond ETFs) and periodically rebalances "
-      "when any weight drifts beyond the band. The first asset gets the set weight; the rest share the remainder "
-      "equally. Needs at least 2 assets."),
+    L("按固定比例持有标的并定期检查，偏离超过阈值时调回目标比例。"
+      "选择多个标的时，第一个标的占设定比例，其余标的平分剩余部分；"
+      "仅选择 1 个标的时即与现金进行再平衡（可在资金设置中配置闲置现金年化收益模拟货基利息）。",
+      "Holds assets at fixed weights and periodically rebalances when any weight drifts beyond the band. "
+      "With multiple assets, the first asset gets the set weight and the rest share the remainder equally; "
+      "with 1 asset, it rebalances between that asset and cash (idle cash interest can be set in capital settings)."),
     FixedWeight, [
-        Param("weight", L("第一个标的的比例(%)", "Weight of the first asset (%)"), 60, 0, 100, 5),
+        Param("weight", L("第一个标的的比例(%)", "Weight of the first asset (%)"), 60, 0, 100, 5,
+              L("多标的时为第一个标的的权重；单标的时即该标的的目标仓位，其余保留现金（受最大仓位上限约束）",
+                "Weight of the first asset when holding multiple assets; with 1 asset, the target position with the remainder held in cash (capped by max position)")),
         Param("rebalance_bars", L("检查间隔（K线数）", "Check every (bars)"), 20, 1, 250, 1),
         Param("band", L("偏离阈值（百分点）", "Drift band (percentage points)"), 5, 0, 30, 1,
               L("任一标的实际比例与目标相差超过该值时再平衡；0 表示每次检查都调回目标",
                 "Rebalance when any weight is off target by more than this; 0 rebalances at every check")),
         PCT,
-    ], min_assets=2))
+    ]))
 register(Template(
     "dca", L("定期定额定投", "Dollar-cost averaging"),
     L("开始时投入初始资金，之后每期追加的资金到账就买入，多个标的平分。需要在资金设置里填写每期追加金额；"

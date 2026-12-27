@@ -301,7 +301,7 @@ def setup_bar(by_id: dict, BT: dict, strategy_part, sticky: bool = False, open_:
             if not setup.is_deleted:
                 running.set_visibility(False)
                 run_btn.set_enabled(ready())
-        phased = BT.get("result") is not None and len(prices) > 1 and timing_cycle(spec) > 1
+        phased = BT.get("result") is not None and timing_cycle(spec) > 1
         if phased:
             BT["phase_pending"] = {"n": 0, "of": len(phases(timing_cycle(spec)))}
         if not setup.is_deleted:

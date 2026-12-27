@@ -118,3 +118,28 @@ def test_fixed_weight_python_script_export_matches():
 @pytest.mark.parametrize("platform", list(tpe.RUNNERS))
 def test_fixed_weight_platform_export_matches(platform):
     tpe.export_and_compare(platform, FW, _volatile())
+
+
+def test_fixed_weight_single_asset_with_cash():
+    """单标的定比再平衡：目标仓位为 min(weight, position_pct)%，其余保留现金，且卖出后不触发次日补买"""
+    prices = {"A": make_prices(seed=1, n=300, amp=0.3, period=40)}
+    spec = {"kind": "template", "template": "fixed_weight",
+            "params": {"weight": 60, "rebalance_bars": 5, "band": 5, "position_pct": 95}}
+    res = run_backtest(prices, *resolve(spec), BrokerConfig(cash=1_000_000, cash_yield=0.02))
+    day0 = prices["A"].index[0]
+    first_buy = res.orders.iloc[0]["size"]
+    assert first_buy * prices["A"].loc[day0, "close"] / 1_000_000 == pytest.approx(0.60, abs=0.002)
+    assert (res.orders["side"] == "sell").sum() >= 3
+    assert (res.orders["side"] == "buy").sum() >= 3
+    # 仓位上限约束：weight=98, position_pct=80 时按 80% 建仓
+    capped = {"kind": "template", "template": "fixed_weight",
+              "params": {"weight": 98, "rebalance_bars": 20, "band": 5, "position_pct": 80}}
+    res_cap = run_backtest(prices, *resolve(capped), BrokerConfig(cash=1_000_000))
+    assert res_cap.orders.iloc[0]["size"] * prices["A"].loc[day0, "close"] / 1_000_000 == pytest.approx(0.80, abs=0.002)
+
+
+def test_fixed_weight_single_asset_export_matches():
+    prices = {"A": make_prices(seed=1, n=300, amp=0.3, period=40)}
+    test_export.export_and_compare(FW, prices)
+    for platform in tpe.RUNNERS:
+        tpe.export_and_compare(platform, FW, prices)

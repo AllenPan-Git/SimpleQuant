@@ -574,7 +574,7 @@ async def update_latest(btn, prog, refresh, meta=None):
         if not btn.is_deleted:
             btn.enable()
             prog.stop()
-    if btn.is_deleted:                  # 已离开页面：数据已存好，不再画
+    if btn.is_deleted or not res:       # 已离开页面，或任务被取消/软件正在关闭时 io_bound 返回 None
         return
     lines = []
     for m, status, new in res:

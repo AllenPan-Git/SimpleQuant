@@ -20,11 +20,11 @@ from simplequant.rules import INDICATORS, validate
 from simplequant.strategies import resolve
 
 
-def operand(ind=None, value=None, line="", **params):
+def operand(ind=None, value=None, line="", mult=1.0, **params):
     if value is not None:
-        return {"kind": "value", "ind": "close", "line": "", "params": [], "value": value}
+        return {"kind": "value", "ind": "close", "line": "", "params": [], "mult": 1.0, "value": value}
     return {"kind": "indicator", "ind": ind, "line": line, "params": [{"name": k, "value": v} for k, v in params.items()],
-            "value": 0}
+            "mult": mult, "value": 0}
 
 
 def llm_output(buy, sell=(), logic_sell="any", pct=95, unsupported=()):
@@ -102,6 +102,15 @@ def test_to_rule_conversion():
     c = r2["buy"]["conditions"][0]
     assert c["left"]["params"] == {"period": 10}
     assert c["right"]["line"] == "k"
+    # 倍数（mult）与 ATR 跟踪止损指标（dd_from_high_atr）
+    r3 = to_rule(llm_output(
+        [{"left": operand("volume"), "op": ">", "right": operand("vol_ma", period=20, mult=2.0)}],
+        sell=[{"left": operand("dd_from_high_atr", period=14), "op": ">", "right": operand(value=2.0)}],
+    ))
+    assert validate(r3) == []
+    assert r3["buy"]["conditions"][0]["right"]["mult"] == 2.0
+    assert "mult" not in r3["buy"]["conditions"][0]["left"]
+    assert r3["sell"]["conditions"][0]["left"] == {"ind": "dd_from_high_atr", "params": {"period": 14}}
 
 
 def test_translate_happy_path_and_backtest():

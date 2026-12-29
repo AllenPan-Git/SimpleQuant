@@ -116,3 +116,99 @@ def test_metrics_on_buy_and_hold_track_benchmark(prices):
     # 满仓持有（整手取整 + 1% 预留，外加按次日开盘成交）应与基准非常接近
     assert m["total_return"] == pytest.approx(m["benchmark_return"], abs=0.03)
     assert -1 < m["max_drawdown"] < 0
+
+
+def test_full_position_gap_up_resizes_instead_of_margin():
+    """买入资金比例设为 100% 且次日大幅高开（未涨停）时，按实际开盘价+滑点+佣金向下取整手成交，不报资金不足"""
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    df = pd.DataFrame({
+        "open": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "high": [10.1, 10.6, 10.6, 10.6, 10.6],
+        "low": [9.9, 10.4, 10.4, 10.4, 10.4],
+        "close": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "volume": [1_000_000] * 5,
+    }, index=idx)
+    cls, params = resolve({"kind": "template", "template": "buy_hold", "params": {"position_pct": 100}})
+    broker = BrokerConfig(cash=100_000, commission=0.00025, min_commission=5.0, slippage=0.0005)
+    res = run_backtest({"A": df}, cls, params, broker)
+
+    assert not any(key == "log.order_failed" for _, key, _ in res.logs)
+    assert len(res.orders) == 1
+    order = res.orders.iloc[0]
+    assert order["side"] == "buy"
+    assert order["size"] % 100 == 0
+    assert 0 < order["size"] < 9900          # 初始按收盘价 10 元可买 9900 股，高开到 10.5 元后自动缩量
+    assert (res.equity["cash"] >= 0).all()
+
+
+def test_full_position_gap_up_with_raw_close():
+    """带 raw_close（后复权）行情在 100% 仓位 + 次日高开时同样按真实整手缩减并顺利成交"""
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    factor = 10.0
+    raw_open = [10.0, 10.5, 10.5, 10.5, 10.5]
+    raw_close = [10.0, 10.5, 10.5, 10.5, 10.5]
+    df = pd.DataFrame({
+        "open": [x * factor for x in raw_open],
+        "high": [x * factor * 1.01 for x in raw_open],
+        "low": [x * factor * 0.99 for x in raw_open],
+        "close": [x * factor for x in raw_close],
+        "raw_close": raw_close,
+        "volume": [1_000_000] * 5,
+    }, index=idx)
+    cls, params = resolve({"kind": "template", "template": "buy_hold", "params": {"position_pct": 100}})
+    broker = BrokerConfig(cash=100_000, commission=0.00025, min_commission=5.0, slippage=0.0005)
+    res = run_backtest({"A": df}, cls, params, broker)
+
+    assert not any(key == "log.order_failed" for _, key, _ in res.logs)
+    assert len(res.orders) == 1
+    order = res.orders.iloc[0]
+    real_shares = round(order["size"] * factor)
+    assert real_shares % 100 == 0
+    assert 0 < real_shares < 9900
+    assert (res.equity["cash"] >= 0).all()
+
+
+def test_full_position_two_assets_same_day_buy():
+    """双标的 100% 仓位同日买入时，关闭提交预检 + 开盘缩量使两只标的均顺利成交，不报资金不足"""
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    df_a = pd.DataFrame({
+        "open": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "high": [10.1, 10.6, 10.6, 10.6, 10.6],
+        "low": [9.9, 10.4, 10.4, 10.4, 10.4],
+        "close": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "volume": [1_000_000] * 5,
+    }, index=idx)
+    df_b = df_a.copy()
+    cls, params = resolve({"kind": "template", "template": "buy_hold", "params": {"position_pct": 100}})
+    broker = BrokerConfig(cash=100_000, commission=0.00025, min_commission=5.0, slippage=0.0005)
+    res = run_backtest({"A": df_a, "B": df_b}, cls, params, broker)
+
+    assert not any(key == "log.order_failed" for _, key, _ in res.logs)
+    assert set(res.orders["symbol"]) == {"A", "B"}
+    assert (res.orders["size"] % 100 == 0).all()
+    assert (res.equity["cash"] >= 0).all()
+
+
+def test_gap_up_less_than_one_lot_still_margins():
+    """资金连 1 手都买不起（如次日高开后 1 手超出可用现金）时，正常报 Margin；涨停则仍走 blocked_buy"""
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    df = pd.DataFrame({
+        "open": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "high": [10.1, 10.6, 10.6, 10.6, 10.6],
+        "low": [9.9, 10.4, 10.4, 10.4, 10.4],
+        "close": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "volume": [1_000_000] * 5,
+    }, index=idx)
+    cls, params = resolve({"kind": "template", "template": "buy_hold", "params": {"position_pct": 100}})
+    broker = BrokerConfig(cash=1020, commission=0.00025, min_commission=5.0, slippage=0.0005)
+    res = run_backtest({"A": df}, cls, params, broker)
+    assert res.orders.empty
+    assert any(key == "log.order_failed" and kw.get("status", ("", {}))[0] == "status.Margin"
+               for _, key, kw in res.logs)
+
+    df_lu = df.copy()
+    df_lu.loc[idx[1], ["open", "high", "low", "close"]] = 11.0     # 一字涨停，买单应被 LimitFiller 拦截
+    res_lu = run_backtest({"510300": df_lu}, cls, params, broker)
+    assert any(key == "log.blocked_buy" for _, key, _ in res_lu.logs)
+    assert not any(key == "log.order_failed" for _, key, _ in res_lu.logs)
+

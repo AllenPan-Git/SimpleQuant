@@ -681,3 +681,45 @@ def test_sort_by_symbol_stable_across_updates():
     ]
     ordered = [m.symbol for m in library.sort_by_symbol(metas)]
     assert ordered == ["000300", "159915", "510300", "588000", "AAPL"]
+
+
+def test_rule_mult_and_dd_from_high_atr_validation():
+    from simplequant.rules import describe_ind, make_ind, validate
+    from ui.shared import clean
+
+    good = {
+        "buy": {"logic": "all", "conditions": [
+            {"left": make_ind("volume"), "op": ">", "right": {**make_ind("vol_ma", period=20), "mult": 2.0}}]},
+        "sell": {"logic": "any", "conditions": [
+            {"left": make_ind("dd_from_high_atr", period=14), "op": ">", "right": {"value": 2}}]},
+    }
+    assert validate(good) == []
+    assert describe_ind({**make_ind("vol_ma", period=20), "mult": 2.0}, "zh") == "2×均量(20)"
+    assert describe_ind({**make_ind("vol_ma", period=20), "mult": 1.0}, "zh") == "均量(20)"
+    assert "持仓最高点回撤(ATR倍数)(14)" in describe_ind(make_ind("dd_from_high_atr", period=14), "zh")
+
+    # mult <= 0 或非数值应报错
+    for bad_m in (0, -1.5, True, "2"):
+        bad = {"buy": {"logic": "all", "conditions": [
+            {"left": make_ind("close"), "op": ">", "right": {**make_ind("sma", period=20), "mult": bad_m}}]}}
+        assert validate(bad)
+
+    # dd_from_high_atr 属于持仓指标：不允许上穿/下穿，不允许连续 N 根 K 线
+    assert validate({"buy": good["buy"], "sell": {"conditions": [
+        {"left": make_ind("dd_from_high_atr", period=14), "op": "cross_above", "right": {"value": 2}}]}})
+    assert validate({"buy": good["buy"], "sell": {"conditions": [
+        {"left": make_ind("dd_from_high_atr", period=14), "op": ">", "right": {"value": 2}, "days": 2}]}})
+    assert validate({"buy": good["buy"], "sell": {"conditions": [
+        {"left": {"ind": "dd_from_high_atr", "params": {"period": 0}}, "op": ">", "right": {"value": 2}}]}})
+
+    # clean() 应去掉默认的 mult=1，保留非 1 的倍数
+    cleaned = clean({
+        "buy": {"logic": "all", "conditions": [
+            {"_id": "a", "left": make_ind("close"), "op": ">", "right": {**make_ind("sma", period=20), "mult": 1.0}},
+            {"_id": "b", "left": make_ind("volume"), "op": ">", "right": {**make_ind("vol_ma", period=20), "mult": 1.5}},
+        ]},
+        "sell": {"logic": "any", "conditions": []},
+    })
+    assert "mult" not in cleaned["buy"]["conditions"][0]["right"]
+    assert cleaned["buy"]["conditions"][1]["right"]["mult"] == 1.5
+

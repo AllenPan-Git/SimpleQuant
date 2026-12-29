@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .. import strategies
 from ..engine import base_strategy as base_module
-from ..engine.commission import AShareCommission
+from ..engine.commission import AShareBroker, AShareCommission
 from ..engine import limits as limits_module
 from ..engine.market import t0_names
 from ..i18n import pick
@@ -118,17 +118,27 @@ def rule_strategy_code(rule: dict, lang: str = "zh") -> str:
         """(取值表达式, 指标线)；at = 取第几根之前的值（"0" 为当前，"-k" 配合「连续 N 根 K 线」）"""
         if "value" in spec:
             return repr(float(spec["value"])), None
+        m = spec.get("mult")
+        has_m = isinstance(m, (int, float)) and not isinstance(m, bool) and abs(float(m) - 1.0) > 1e-12
+        wrap = (lambda expr: f"({expr} * {float(m):g})") if has_m else (lambda expr: expr)
         if spec["ind"] == "pnl_pct":
-            return "self.pnl_pct(d)", None
-        if spec["ind"] == "dd_from_high":          # 两者都在嵌入的 BaseStrategy 里
-            return "self.drawdown_from_high(d)", None
+            return wrap("self.pnl_pct(d)"), None
+        if spec["ind"] == "dd_from_high":          # 都在嵌入的 BaseStrategy 里
+            return wrap("self.drawdown_from_high(d)"), None
+        if spec["ind"] == "dd_from_high_atr":
+            period = int((spec.get("params") or {}).get("period", 14))
+            atr_name, atr_expr = _line_expr({"ind": "atr", "params": {"period": period}})
+            if atr_name not in names:
+                names[atr_name] = atr_expr
+                lines_init.append(f'            i["{atr_name}"] = {atr_expr}')
+            return wrap(f'self.drawdown_from_high_atr(d, i["{atr_name}"][0])'), None
         if spec["ind"] == "hold_days":
-            return "self.hold_days(d)", None
+            return wrap("self.hold_days(d)"), None
         name, expr = _line_expr(spec)
         if name not in names:
             names[name] = expr
             lines_init.append(f'            i["{name}"] = {expr}')
-        return f'i["{name}"][{at}]', f'i["{name}"]'
+        return wrap(f'i["{name}"][{at}]'), wrap(f'i["{name}"]')
 
     for side in ("buy", "sell"):
         for c in (rule.get(side) or {}).get("conditions", []):
@@ -409,6 +419,7 @@ def run(prices: dict):
     cash_yield = float(BROKER.get("cash_yield") or 0.0)
     coo = bool(flows) or bool(cash_yield) or getattr(Strategy, "needs_open", False)
     cerebro = bt.Cerebro(stdstats=False, **({"cheat_on_open": True, "broker_coo": False} if coo else {}))
+    cerebro.setbroker(AShareBroker(coo=cerebro.broker.p.coo))
     cerebro.broker.setcash(BROKER["cash"])
     cerebro.broker.addcommissioninfo(AShareCommission(commission=BROKER["commission"],
                                                       min_commission=BROKER["min_commission"],
@@ -506,7 +517,8 @@ def single_asset_script(spec: dict, data: list[dict], broker: dict, title: str =
                  f"T0_NAMES = {list(t0_names(d['name'] for d in data))!r}\n")
     parts.append(DATA_CODE)
     parts.append("\n# ============================== 交易成本 ==============================\n"
-                 + inspect.getsource(AShareCommission) + "\n")
+                 + inspect.getsource(AShareCommission) + "\n\n"
+                 + inspect.getsource(AShareBroker) + "\n")
     parts.append("\n# ============================== 涨跌停与停牌 ==============================\n"
                  + _module_body(limits_module))
     parts.append("\n# ============================== 策略基类（整手、T+1、预留资金） ==============================\n"

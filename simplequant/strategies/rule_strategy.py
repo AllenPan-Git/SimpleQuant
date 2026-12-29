@@ -118,17 +118,32 @@ class RuleStrategy(_PerAsset):
         }
 
     def _line(self, d, spec):
-        key = (id(d), json.dumps(spec, sort_keys=True))
+        key = (id(d), json.dumps({k: v for k, v in spec.items() if k != "mult"}, sort_keys=True))
         if key not in self._line_cache:
             self._line_cache[key] = _build_line(d, spec, self._bases)
         return self._line_cache[key]
+
+    @staticmethod
+    def _mult(spec) -> float:
+        m = spec.get("mult")
+        return float(m) if isinstance(m, (int, float)) and not isinstance(m, bool) else 1.0
 
     def _cross(self, d, left, right):
         """同一对线的交叉只计算一次（"上穿买入、下穿卖出"共用）；交叉信号本身不画在图上"""
         key = (id(d), json.dumps(left, sort_keys=True), json.dumps(right, sort_keys=True))
         if key not in self._crosses:
-            other = float(right["value"]) if "value" in right else self._line(d, right)
-            cross = bt.ind.CrossOver(self._line(d, left), other)
+            lm = self._mult(left)
+            a = self._line(d, left)
+            if abs(lm - 1.0) > 1e-12:
+                a = a * lm
+            if "value" in right:
+                other = float(right["value"])
+            else:
+                rm = self._mult(right)
+                other = self._line(d, right)
+                if abs(rm - 1.0) > 1e-12:
+                    other = other * rm
+            cross = bt.ind.CrossOver(a, other)
             cross.plotinfo.plot = False
             self._crosses[key] = cross
         return self._crosses[key]
@@ -138,16 +153,24 @@ class RuleStrategy(_PerAsset):
         if "value" in spec:
             v = float(spec["value"])
             return lambda k=0: v
+        m = self._mult(spec)
         if spec["ind"] == "pnl_pct":
             def pnl(k=0):
                 pos = self.getposition(d)
-                return (d.close[0] / pos.price - 1) * 100 if pos.size > 0 and pos.price > 0 else math.nan
+                val = (d.close[0] / pos.price - 1) * 100 if pos.size > 0 and pos.price > 0 else math.nan
+                return val * m
             return pnl
         if spec["ind"] == "dd_from_high":
-            return lambda k=0: self.drawdown_from_high(d)
+            return lambda k=0: self.drawdown_from_high(d) * m
+        if spec["ind"] == "dd_from_high_atr":
+            period = int((spec.get("params") or {}).get("period", 14))
+            atr_line = self._line(d, {"ind": "atr", "params": {"period": period}})
+            return lambda k=0: self.drawdown_from_high_atr(d, atr_line[0]) * m
         if spec["ind"] == "hold_days":
-            return lambda k=0: self.hold_days(d)
+            return lambda k=0: self.hold_days(d) * m
         line = self._line(d, spec)
+        if abs(m - 1.0) > 1e-12:
+            return lambda k=0: line[-k] * m
         return lambda k=0: line[-k]
 
     def _compile(self, d, cond):
@@ -205,11 +228,12 @@ class RuleStrategy(_PerAsset):
                     s = c[pos]
                     if "value" in s or s["ind"] in ("close", "open", "high", "low", "volume")                             or INDICATORS.get(s["ind"], {}).get("position"):
                         continue
-                    base = {k: v for k, v in s.items() if k != "line"}
+                    base = {k: v for k, v in s.items() if k not in ("line", "mult")}
+                    raw_s = {k: v for k, v in s.items() if k != "mult"}
                     g = groups.setdefault(json.dumps(base, sort_keys=True), {
                         "spec": base, "overlay": s["ind"] in self.OVERLAY, "lines": {},
                         "hlines": set(self.LEVELS.get(s["ind"], []))})
-                    g["lines"][s.get("line") or s["ind"]] = s
+                    g["lines"][s.get("line") or s["ind"]] = raw_s
                     if "value" in c[other]:
                         g["hlines"].add(float(c[other]["value"]))
         return list(groups.values())

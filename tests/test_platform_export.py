@@ -439,6 +439,15 @@ FEATURE_RULES = {
     "min_hold": _with(STREAK_RULE, sell={"logic": "all", "conditions": [
         {"left": make_ind("close"), "op": "<", "right": make_ind("sma", period=20)},
         {"left": {"ind": "hold_days"}, "op": ">=", "right": {"value": 10}}]}),
+    "trailing_atr": _with(STREAK_RULE, sell={"logic": "any", "conditions": [
+        {"left": make_ind("dd_from_high_atr", period=14), "op": ">", "right": {"value": 2.0}}]}),
+    "mult": {
+        "buy": {"logic": "all", "conditions": [
+            {"left": make_ind("close"), "op": "cross_above", "right": {**make_ind("sma", period=20), "mult": 1.01}}]},
+        "sell": {"logic": "any", "conditions": [
+            {"left": make_ind("close"), "op": "<", "right": {**make_ind("sma", period=20), "mult": 0.98}}]},
+        "position_pct": 90,
+    },
 }
 
 
@@ -460,7 +469,7 @@ def test_rule_features_change_orders():
     one_day = {**STREAK_RULE, "buy": {"logic": "all", "conditions": [
         {**c, "days": 1} for c in STREAK_RULE["buy"]["conditions"]]}}
     assert len(orders(one_day)) != len(base)
-    for name in ("cooldown", "scale_gain", "scale_drop", "scale_signal", "trailing", "max_hold", "min_hold"):
+    for name in ("cooldown", "scale_gain", "scale_drop", "scale_signal", "trailing", "trailing_atr", "max_hold", "min_hold"):
         got = orders(FEATURE_RULES[name])
         assert len(got) and not got[["time", "side", "size"]].equals(base[["time", "side", "size"]]), name
     adds = orders(FEATURE_RULES["scale_gain"])

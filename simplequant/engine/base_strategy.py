@@ -72,8 +72,8 @@ class BaseStrategy(bt.Strategy):
             return float("nan")
         return float(len(data) - e[0] + 1)
 
-    def drawdown_from_high(self, data) -> float:
-        """当前收盘价比本轮建仓以来（含成交那根）的最高收盘价低了多少（%，≥ 0）；空仓时为 NaN"""
+    def _high_since_entry(self, data) -> float:
+        """维护并返回本轮建仓以来（含成交那根）的最高收盘价；空仓时为 NaN"""
         e = self._entry.get(data)
         if e is None or self.getposition(data).size <= 0:
             return float("nan")
@@ -81,7 +81,17 @@ class BaseStrategy(bt.Strategy):
         for k in range(e[1] + 1, n + 1):          # 只补上次之后的新 K 线
             e[2] = max(e[2], data.close[k - n])
         e[1] = n
-        return (1 - data.close[0] / e[2]) * 100 if e[2] > 0 else float("nan")
+        return e[2]
+
+    def drawdown_from_high(self, data) -> float:
+        """当前收盘价比本轮建仓以来（含成交那根）的最高收盘价低了多少（%，≥ 0）；空仓时为 NaN"""
+        hi = self._high_since_entry(data)
+        return (1 - data.close[0] / hi) * 100 if hi == hi and hi > 0 else float("nan")
+
+    def drawdown_from_high_atr(self, data, atr_val: float) -> float:
+        """（建仓以来最高收盘价 − 当前收盘价）÷ ATR，≥ 0；空仓或 ATR 无效时为 NaN"""
+        hi = self._high_since_entry(data)
+        return (hi - data.close[0]) / atr_val if hi == hi and hi > 0 and atr_val == atr_val and atr_val > 0 else float("nan")
 
     @staticmethod
     def real_factor(data) -> float:
@@ -126,7 +136,7 @@ class BaseStrategy(bt.Strategy):
             delta = min(int((target - held) / lot) * lot, affordable)
             if delta >= lot:
                 self.log("log.buy", data, name=data._name, size=delta, reason=reason)
-                return self._track(data, self.buy(data=data, size=delta / f))
+                return self._track(data, self.buy(data=data, size=delta / f), lot_unit=lot / f)
         elif current > 0 and (target <= 0 or held - target >= lot):
             if not self.can_sell(data):
                 self.log("log.t1", data, name=data._name)
@@ -155,7 +165,7 @@ class BaseStrategy(bt.Strategy):
         if size < lot:
             return None
         self.log("log.buy", data, name=data._name, size=size, reason=reason)
-        return self._track(data, self.buy(data=data, size=size / f))
+        return self._track(data, self.buy(data=data, size=size / f), lot_unit=lot / f)
 
     def order_value(self, data, amount: float, reason: tuple = ("", {})):
         """买入约 amount 元，数量按真实股数整手向下取整、不超过可用资金（定投每期买入用）"""
@@ -178,10 +188,12 @@ class BaseStrategy(bt.Strategy):
                 self.log("log.lot_too_big", data, name=data._name, cost=real * lot)
             return None
         self.log("log.buy", data, name=data._name, size=size, reason=reason)
-        return self._track(data, self.buy(data=data, size=size / f))
+        return self._track(data, self.buy(data=data, size=size / f), lot_unit=lot / f)
 
-    def _track(self, data, order):
+    def _track(self, data, order, lot_unit=None):
         if order is not None:
+            if lot_unit is not None:
+                order.addinfo(lot_unit=lot_unit)
             self._pending[data] = order
         return order
 

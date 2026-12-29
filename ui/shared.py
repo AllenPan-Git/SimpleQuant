@@ -430,14 +430,27 @@ def real_orders(orders: pd.DataFrame, prices: dict) -> pd.DataFrame:
     回测内部用复权价，K 线图上的买卖点也画在复权价上，所以只在成交明细表里换算
     """
     df = orders.copy()
+    if df.empty:
+        return df
     for name, p in prices.items():
-        if "raw_close" not in p.columns or df.empty:
+        if "raw_close" not in p.columns:
             continue
-        f = (p["close"] / p["raw_close"]).where(p["raw_close"] > 0)
         hit = df["symbol"] == name
-        fac = f.reindex(pd.DatetimeIndex(df.loc[hit, "time"])).fillna(1.0).values
-        df.loc[hit, "size"] = (df.loc[hit, "size"] * fac).round(2)
-        df.loc[hit, "price"] = df.loc[hit, "price"] / fac
+        if not hit.any():
+            continue
+        p_idx = pd.DatetimeIndex(p.index)
+        if p_idx.tz is not None:
+            p_idx = p_idx.tz_localize(None)
+        raw = pd.to_numeric(p["raw_close"], errors="coerce")
+        close = pd.to_numeric(p["close"], errors="coerce")
+        f = pd.Series((close / raw).where(raw > 0).to_numpy(dtype=float), index=p_idx)
+        f = f[~f.index.duplicated(keep="last")]
+        t_idx = pd.DatetimeIndex(df.loc[hit, "time"])
+        if t_idx.tz is not None:
+            t_idx = t_idx.tz_localize(None)
+        fac = f.reindex(t_idx).fillna(1.0).to_numpy(dtype=float)
+        df.loc[hit, "size"] = (df.loc[hit, "size"].to_numpy(dtype=float) * fac).round(2)
+        df.loc[hit, "price"] = df.loc[hit, "price"].to_numpy(dtype=float) / fac
     return df
 
 
@@ -573,11 +586,18 @@ PRESETS = {
 
 
 def clean(rule: dict) -> dict:
-    """去掉界面用的 _id，得到可保存/回测的规则"""
+    """去掉界面用的 _id 与默认值 mult=1，得到可保存/回测的规则"""
     r = copy.deepcopy(rule)
     for side in ("buy", "sell"):
         for c in r[side]["conditions"]:
             c.pop("_id", None)
+            for k in ("left", "right"):
+                s = c.get(k) or {}
+                if "value" in s or "mult" not in s:
+                    continue
+                m = s["mult"]
+                if m is None or (isinstance(m, (int, float)) and not isinstance(m, bool) and abs(float(m) - 1.0) < 1e-12):
+                    s.pop("mult", None)
     return r
 
 

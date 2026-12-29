@@ -43,7 +43,7 @@ import backtrader as bt
 import numpy as np
 import pandas as pd
 
-from ..engine.commission import AShareCommission
+from ..engine.commission import AShareBroker, AShareCommission
 from ..engine.results import EquityRecorder, BacktestResult, compute_metrics, flows_on_bars, hold_with_flows, unit_value
 from ..engine.runner import BrokerConfig, contribution_on_days
 from ..engine.base_strategy import ORDER_COLUMNS, TRADE_COLUMNS
@@ -1020,7 +1020,9 @@ class SelectionStrategy(bt.Strategy):
                 self.log(key, **kwargs)
             for name, raw_shares, _ in orders:
                 d = self.by_name[name]
-                self.buy(data=d, size=raw_shares * d.ratio[0])
+                order = self.buy(data=d, size=raw_shares * d.ratio[0])
+                if order is not None:
+                    order.addinfo(lot_unit=self.p.lot_size * d.ratio[0])
             return
 
         if self.top_up:
@@ -1044,7 +1046,9 @@ class SelectionStrategy(bt.Strategy):
                 self.log("log.lot_too_big", name=d._name, cost=raw_price * self.p.lot_size)
                 continue
             raw_shares = lots * self.p.lot_size
-            self.buy(data=d, size=raw_shares * d.ratio[0])   # Backtrader 里用后复权价，数量相应换算
+            order = self.buy(data=d, size=raw_shares * d.ratio[0])   # Backtrader 里用后复权价，数量相应换算
+            if order is not None:
+                order.addinfo(lot_unit=self.p.lot_size * d.ratio[0])
             cash -= raw_shares * raw_price * (1 + self.p.cash_buffer)
 
     def _buy_to_target(self, target, held, freed):
@@ -1074,7 +1078,9 @@ class SelectionStrategy(bt.Strategy):
                 if d not in held:
                     self.log("log.lot_too_big", name=d._name, cost=raw_price * self.p.lot_size)
                 continue
-            self.buy(data=d, size=lots * self.p.lot_size * d.ratio[0])
+            order = self.buy(data=d, size=lots * self.p.lot_size * d.ratio[0])
+            if order is not None:
+                order.addinfo(lot_unit=self.p.lot_size * d.ratio[0])
 
     def notify_order(self, order):
         if order.status in (order.Submitted, order.Accepted):
@@ -1176,7 +1182,7 @@ def run_selection(panel, spec: dict, broker: BrokerConfig | None = None, schedul
         next_cash = float(all_flows.get(nxt, 0.0))
 
     cerebro = bt.Cerebro(stdstats=False, cheat_on_open=True)
-    cerebro.broker.set_checksubmit(False)          # 先卖后买：资金在成交时检查
+    cerebro.setbroker(AShareBroker(coo=cerebro.broker.p.coo))   # 先卖后买：资金在成交时检查，不足时按整手缩量
     cerebro.broker.setcash(broker.cash)
     cerebro.broker.addcommissioninfo(AShareCommission(
         commission=broker.commission, min_commission=broker.min_commission, stamp_duty=broker.stamp_duty))

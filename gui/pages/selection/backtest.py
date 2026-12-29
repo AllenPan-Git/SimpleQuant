@@ -555,6 +555,8 @@ def _backtest_form(SP, ctx, rebuild):
                                  for k in keys]
                 factor_rows.refresh()
                 changed()
+            allowed = set(factors_for(panel.kind))
+            SP["factors"] = [f for f in SP["factors"] if f.get("key") in allowed]
             ui.select({k: factor_label(k) for k in factors_for(panel.kind)}, label=t("sp.pick_factors"),
                       value=[f["key"] for f in SP["factors"]], multiple=True, with_input=True, on_change=on_factors) \
                 .props(DENSE + " use-chips").classes("w-full").mark("sp_factors")

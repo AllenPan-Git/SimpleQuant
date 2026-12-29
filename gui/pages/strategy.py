@@ -225,7 +225,7 @@ def _normalize(spec: dict, options: list) -> dict:
     return spec
 
 
-def ind_editor(spec: dict, allow_position: bool, changed, restructure, options=None):
+def ind_editor(spec: dict, allow_position: bool, changed, restructure, options=None, allow_mult: bool = False):
     """编辑一个指标（原地修改 spec）；换指标时调用 restructure() 重画所在条件；options：可选的指标（默认全部）"""
     options = [k for k in IND_ORDER if (options is None or k in options)
                and (allow_position or not INDICATORS[k].get("position"))]
@@ -244,7 +244,7 @@ def ind_editor(spec: dict, allow_position: bool, changed, restructure, options=N
         sel.tooltip(p(meta["desc"]))
 
     lines, params = meta.get("lines"), meta["params"]
-    if lines or params:
+    if lines or params or allow_mult:
         with ui.row().classes("w-full gap-2 no-wrap"):
             if lines:
                 def on_line(e):
@@ -262,6 +262,19 @@ def ind_editor(spec: dict, allow_position: bool, changed, restructure, options=N
                 ui.number(p(label), value=spec["params"][pname], min=0.1 if is_float else 1,
                           step=0.1 if is_float else 1, precision=None if is_float else 0, on_change=on_param) \
                     .props("outlined dense").classes("grow min-w-[80px]")
+            if allow_mult:
+                def on_mult(e):
+                    if e.value is None:
+                        return
+                    v = float(e.value)
+                    if abs(v - 1.0) < 1e-12:
+                        spec.pop("mult", None)
+                    else:
+                        spec["mult"] = v
+                    changed()
+                ui.number(t("strat.mult"), value=float(spec.get("mult", 1.0)), min=0.01, step=0.1,
+                          on_change=on_mult).props("outlined dense").classes("w-24 shrink-0") \
+                    .tooltip(t("strat.mult_help")).mark("mult")
 
 
 def cond_editor(side_block: dict, c: dict, changed, redraw_side, options=None):
@@ -314,7 +327,7 @@ def cond_editor(side_block: dict, c: dict, changed, redraw_side, options=None):
                     ui.number(value=float(c["right"].get("value", 0)), on_change=on_value) \
                         .props("outlined dense").classes("w-full")
                 else:
-                    ind_editor(c["right"], False, changed, draw, options)
+                    ind_editor(c["right"], False, changed, draw, options, allow_mult=True)
 
             def delete():
                 side_block["conditions"] = [x for x in side_block["conditions"] if x["_id"] != c["_id"]]

@@ -268,3 +268,25 @@ def test_run_diff_skips_missing_metrics():
     out = shared.run_diff(_run(spec, cagr=float("nan"), max_drawdown=-0.2), _run(spec, cagr=0.1), "zh")
     assert out == ["策略未改动"]                      # 一边是 NaN、一边没有：都不比
     assert shared.run_diff({}, {}, "zh") == ["策略未改动"]
+
+
+def test_real_orders_handles_tz_aware_prices_and_duplicate_index():
+    """行情索引带时区、成交时间无时区（或存在重复时间戳）时，real_orders 正常换算不报 TypeError"""
+    idx = pd.to_datetime(["2024-01-02", "2024-01-02", "2024-01-03"]).tz_localize("Asia/Shanghai")
+    prices = {
+        "A": pd.DataFrame({
+            "close": [10.0, 20.0, 22.0],
+            "raw_close": [5.0, 10.0, 11.0],
+        }, index=idx)
+    }
+    orders = pd.DataFrame({
+        "time": [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")],
+        "symbol": ["A", "A"],
+        "side": ["buy", "sell"],
+        "size": [100.0, 100.0],
+        "price": [20.0, 22.0],
+    })
+    out = shared.real_orders(orders, prices)
+    assert out["size"].tolist() == [200.0, 200.0]
+    assert out["price"].tolist() == [10.0, 11.0]
+

@@ -13,7 +13,7 @@ from ..data.base import EXTRA_COLUMNS, RAW_CLOSE
 from ..bonds.rates import MACRO_COLUMNS
 from ..data.cash_dividend import has_columns, events_of
 from .base_strategy import ORDER_COLUMNS, TRADE_COLUMNS
-from .commission import AShareCommission
+from .commission import AShareBroker, AShareCommission
 from .limits import LimitFiller
 from .market import t0_names
 from .results import EquityRecorder, BacktestResult, compute_metrics, build_benchmark, unit_value, flows_on_bars
@@ -110,6 +110,7 @@ def build_cerebro(prices: dict[str, pd.DataFrame], strategy_cls, strategy_params
         cerebro = bt.Cerebro(stdstats=False, cheat_on_open=True, broker_coo=False)
     else:
         cerebro = bt.Cerebro(stdstats=False)
+    cerebro.setbroker(AShareBroker(coo=cerebro.broker.p.coo))
     cerebro.broker.setcash(broker.cash)
     cerebro.broker.addcommissioninfo(AShareCommission(
         commission=broker.commission, min_commission=broker.min_commission, stamp_duty=broker.stamp_duty))

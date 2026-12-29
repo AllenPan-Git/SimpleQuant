@@ -233,4 +233,5 @@ TEXT = {
     "err.sel_ff_pct": L("因子筛选条件「{name}」的百分位须在 0～100 之间",
                         "Percentile bounds in factor filter \"{name}\" must be within 0–100"),
     "err.pct": L("仓位比例必须在 0~100 之间", "position % must be between 0 and 100"),
+    "err.mult": L("指标「{ind}」的倍数必须大于 0", "multiplier for {ind} must be greater than 0"),
 }

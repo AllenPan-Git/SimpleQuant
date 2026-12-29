@@ -145,6 +145,11 @@ INDICATORS = {
                      "desc": L("当前收盘价比建仓以来最高收盘价低了多少，≥ 0；用于移动止盈 / 跟踪止损，例如 > 10",
                                "how far the close is below the highest close since entry, ≥ 0; for a trailing stop, "
                                "e.g. > 10")},
+    "dd_from_high_atr": {"label": L("持仓最高点回撤(ATR倍数)", "Drawdown from high (×ATR)"), "group": "position",
+                         "params": [P14], "position": True,
+                         "desc": L("（建仓以来最高收盘价 − 当前收盘价）÷ ATR(周期)，≥ 0；用于 ATR 跟踪止损（吊灯止损），例如 > 2",
+                                   "(highest close since entry − close) ÷ ATR(period), ≥ 0; for an ATR trailing stop "
+                                   "(Chandelier exit), e.g. > 2")},
     "hold_days": {"label": L("持仓天数", "Days held"), "group": "position", "params": [], "position": True,
                   "desc": L("建仓以来的 K 线根数（成交当天算第 1 天，加仓不重新计）；超时平仓如 >= 20，"
                             "最短持有期可与其他卖出条件「全部满足」组合，如 >= 5",
@@ -242,6 +247,10 @@ def validate(rule: dict, lang: str = "zh") -> list[str]:
                     v = (s.get("params") or {}).get(name)
                     if v is not None and (not isinstance(v, (int, float)) or v <= 0):
                         errors.append(prefix + tr("err.param_pos", lang, ind=label, name=name))
+                if "mult" in s and s["mult"] is not None:
+                    m = s["mult"]
+                    if not isinstance(m, (int, float)) or isinstance(m, bool) or m <= 0:
+                        errors.append(prefix + tr("err.mult", lang, ind=label))
             if "value" in left:
                 errors.append(prefix + tr("err.left_ind", lang))
             if op in CROSS_OPS and any(INDICATORS.get(s.get("ind"), {}).get("position") for s in (left, right)):
@@ -282,6 +291,9 @@ def describe_ind(spec: dict, lang: str = "zh") -> str:
     text = pick(meta["label"], lang) + (f"({args})" if args else "")
     if meta.get("lines"):
         text += "·" + pick(meta["lines"].get(spec.get("line", default_line(spec["ind"])), ""), lang)
+    m = spec.get("mult")
+    if isinstance(m, (int, float)) and not isinstance(m, bool) and abs(float(m) - 1.0) > 1e-12:
+        text = f"{float(m):g}×{text}"
     return text
 
 

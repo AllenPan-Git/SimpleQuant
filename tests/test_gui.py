@@ -1231,6 +1231,20 @@ async def test_selection_backtest(user: User):
 
 
 @needs_stocks
+async def test_selection_stale_factor_does_not_break_form(user: User):
+    """SP['factors'] 残留无效/已删除因子 key 时，表单能正常渲染且不报 ValueError/NameError"""
+    from gui.pages.selection import sp_state
+    SP = sp_state()
+    valid_key = SP["factors"][0]["key"]
+    SP["factors"].append({"key": "deleted_custom_factor_xyz", "weight": 1.0, "direction": 1})
+    SP = await _open_selection(user)
+    assert all(f["key"] != "deleted_custom_factor_xyz" for f in SP["factors"])
+    assert any(f["key"] == valid_key for f in SP["factors"])
+    user.find(marker="sp_run").click()
+    assert await _wait(lambda: SP.get("result"), n=1200)
+
+
+@needs_stocks
 async def test_selection_setup_bar(user: User, monkeypatch):
     """选股回测设置条：摘要标签跟着设置变；回测成功后收起，重新打开页面仍收起；回测出错时展开"""
     def chip(name):                                               # 摘要标签的值（标签下面第二个文字）

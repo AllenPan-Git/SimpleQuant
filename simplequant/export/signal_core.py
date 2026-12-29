@@ -328,7 +328,7 @@ class _Orders(object):
 
 
 # ============================== 策略 ==============================
-POSITION_INDS = ("pnl_pct", "dd_from_high", "hold_days")      # 依赖持仓的指标（不是行情指标线）
+POSITION_INDS = ("pnl_pct", "dd_from_high", "dd_from_high_atr", "hold_days")      # 依赖持仓的指标（不是行情指标线）
 _CMP = {">": lambda a, b: a > b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}
 
 
@@ -339,17 +339,24 @@ class _Lines(object):
         self.bars, self.cache = bars, {}
 
     def get(self, spec):
-        key = json.dumps({k: v for k, v in spec.items() if k != "line"}, sort_keys=True)
+        key = json.dumps({k: v for k, v in spec.items() if k not in ("line", "mult")}, sort_keys=True)
         if key not in self.cache:
             self.cache[key] = sq_indicator(self.bars, spec)
         lines, mp = self.cache[key]
         return lines[spec.get("line") or next(iter(lines))], mp
 
 
+def _mult_of(spec):
+    m = spec.get("mult")
+    return float(m) if isinstance(m, (int, float)) and not isinstance(m, bool) else 1.0
+
+
 def _operand_line(lines, spec, n):
     if "value" in spec:
         return np.full(n, float(spec["value"])), 1
-    return lines.get(spec)
+    arr, mp = lines.get(spec)
+    m = _mult_of(spec)
+    return (arr * m, mp) if abs(m - 1.0) > 1e-12 else (arr, mp)
 
 
 def _rule_warmup(rule, lines_by_name):
@@ -362,6 +369,10 @@ def _rule_warmup(rule, lines_by_name):
                 mps, line_mps = [], []
                 for s in (c["left"], c["right"]):
                     if s.get("ind") in POSITION_INDS:
+                        if s.get("ind") == "dd_from_high_atr":
+                            period = int((s.get("params") or {}).get("period", 14))
+                            _, mp = lines.get({"ind": "atr", "params": {"period": period}})
+                            mps.append(mp)
                         continue
                     arr, mp = _operand_line(lines, s, n)
                     mps.append(mp)
@@ -383,12 +394,20 @@ def _check(cond, lines, book_pos, close):
     def value(spec, k):
         if "value" in spec:
             return float(spec["value"])
+        m = _mult_of(spec)
         if spec["ind"] == "pnl_pct":
             shares, cost = int(book_pos.get("shares", 0)), float(book_pos.get("cost", 0) or 0)
-            return (close[-1] / cost - 1) * 100 if shares > 0 and cost > 0 else NAN
+            val = (close[-1] / cost - 1) * 100 if shares > 0 and cost > 0 else NAN
+            return val * m
         if spec["ind"] in ("dd_from_high", "hold_days"):      # _run_rule 按建仓那根 K 线算好放进 book_pos
-            return float(book_pos.get(spec["ind"], NAN))
-        return float(lines.get(spec)[0][-1 - k])
+            return float(book_pos.get(spec["ind"], NAN)) * m
+        if spec["ind"] == "dd_from_high_atr":
+            peak = float(book_pos.get("peak", NAN))
+            period = int((spec.get("params") or {}).get("period", 14))
+            atr_val = float(lines.get({"ind": "atr", "params": {"period": period}})[0][-1])
+            val = (peak - close[-1]) / atr_val if peak == peak and peak > 0 and atr_val == atr_val and atr_val > 0 else NAN
+            return val * m
+        return float(lines.get(spec)[0][-1 - k]) * m
 
     def at(k):
         x, y = value(left, k), value(right, k)
@@ -425,7 +444,7 @@ def _run_rule(spec, hist, o):
         if o.shares(n) > 0:
             e = entry.setdefault(n, o.bars(n))
             peak = float(np.max(close[e - 1:]))
-            pos = dict(pos, hold_days=float(o.bars(n) - e + 1),
+            pos = dict(pos, hold_days=float(o.bars(n) - e + 1), peak=peak,
                        dd_from_high=(1 - close[-1] / peak) * 100 if peak > 0 else NAN)
         else:
             entry.pop(n, None)

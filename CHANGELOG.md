@@ -5,6 +5,20 @@
 
 Changes in each release. `tools/release.py` copies the matching section into the GitHub release notes.
 
+## 4.1.0（2026-12-29）
+
+### 更新内容
+- 新增：自定义买卖规则支持为右侧指标设置自定义倍数（如 `2×均量`、`0.95×均线`），并新增持仓指标「持仓最高点回撤(ATR倍数)」（标准吊灯止损，避免与百分比/价格量纲混淆）；同步适配独立 Python 脚本、聚宽/掘金/QMT 导出及 AI 规则生成
+- 改进：买入资金比例设为 100% 或遇次日高开、多标的同日下单导致开盘可用资金不足时，自动按实际开盘价与滑点佣金向下取整手成交，避免整笔买单因资金不足作废而踏空（同步适配独立 Python 脚本与选股回测）
+- 修复：修复多因子选股与可转债页因残留无效或已删除因子导致表单渲染中断、点击回测报 `NameError` 的问题
+- 修复：修复带时区行情在展示回测成交明细（`real_orders`）时因时区不匹配或索引重复导致的 `TypeError` 报错
+
+### Changes
+- Added: custom rule builder now supports custom multipliers on right-hand indicators (e.g. `2×Volume MA`, `0.95×SMA`) and adds the `dd_from_high_atr` position indicator ("Drawdown from high (×ATR)", Chandelier trailing stop); synchronized with standalone Python script, JoinQuant/MyQuant/QMT exports, and AI rule generation
+- Improved: when buy capital ratio is set to 100% or a gap-up / multi-asset simultaneous buy exceeds available cash at the next open, buy orders now automatically scale down to the largest affordable whole lot instead of being rejected with `Order.Margin` (also applied to standalone scripts and stock selection backtests)
+- Fixed: filtered stale or deleted factor keys before rendering the factor selector on stock-selection and convertible-bond pages, preventing `ValueError` during render and subsequent `NameError` when clicking Run backtest
+- Fixed: normalized timezone-aware and duplicate timestamps in `real_orders()` when converting filled orders to real shares/prices, preventing `TypeError` in backtest report tables
+
 ## 4.0.1（2026-12-27）
 
 ### 更新内容

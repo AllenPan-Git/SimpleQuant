@@ -119,7 +119,7 @@ def test_script_header_and_selection_script():
 
 
 @pytest.mark.parametrize("name", ["streak", "cooldown", "scale_gain", "scale_drop", "scale_signal",
-                                  "trailing", "max_hold", "min_hold"])
+                                  "trailing", "trailing_atr", "mult", "max_hold", "min_hold"])
 def test_rule_features_export_identically(name):
     """连续 N 根 K 线、冷却期、分批建仓：导出的 Python 脚本与回测逐笔相同"""
     from test_platform_export import FEATURE_RULES
@@ -127,3 +127,17 @@ def test_rule_features_export_identically(name):
     code = export_and_compare({"kind": "rule", "rule": FEATURE_RULES[name]}, prices)
     if name == "streak":
         assert "self.streak(d, 3, lambda k:" in code
+
+
+def test_full_position_gap_up_exports_identically():
+    """买入资金比例设为 100% 且次日开盘高开时，导出脚本也按实际成交价向下取整手，与主引擎逐笔一致"""
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    df = pd.DataFrame({
+        "open": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "high": [10.1, 10.6, 10.6, 10.6, 10.6],
+        "low": [9.9, 10.4, 10.4, 10.4, 10.4],
+        "close": [10.0, 10.5, 10.5, 10.5, 10.5],
+        "volume": [1_000_000] * 5,
+    }, index=idx)
+    export_and_compare({"kind": "template", "template": "buy_hold", "params": {"position_pct": 100}}, {"A": df})
+
